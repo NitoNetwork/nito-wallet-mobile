@@ -73,7 +73,7 @@ jobs:
           printf '%s\n' "$BUNDLE_RUNTIME_VERSION" | tee -a ruby-toolchain.log
           grep -Eq "(^|[[:space:]])${BUNDLE_VERSION}([[:space:]]|$)" <<< "$BUNDLE_RUNTIME_VERSION"
           bundle install --jobs 4 --retry 3 2>&1 | tee -a ruby-toolchain.log
-          test "$(bundle exec pod --version)" = "1.17.0"
+          test "$(bundle exec ruby -r ./scripts/cocoapods-active-support-backport.rb -S pod --version)" = "1.17.0"
           bundle exec ruby scripts/check-ios-ruby-json.rb 2>&1 | tee -a ruby-toolchain.log
           node scripts/assert-warning-free.mjs ruby-toolchain.log
           npm run audit:ruby-build
@@ -187,7 +187,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bundle exec pod install --project-directory=ios 2>&1 | tee pod-install.log
+          bundle exec ruby -r ./scripts/cocoapods-active-support-backport.rb -S pod install --project-directory=ios 2>&1 | tee pod-install.log
           node scripts/assert-ios-pod-sdk58-warning-policy.mjs pod-install.log
           CORE_SPEC="ios/Pods/Local Podspecs/ExpoModulesCore.podspec.json"
           test -f "$CORE_SPEC"

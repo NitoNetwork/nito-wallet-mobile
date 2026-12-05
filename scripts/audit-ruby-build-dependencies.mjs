@@ -65,12 +65,12 @@ const evaluateReport = (report, now = Date.now()) => {
   }
 };
 
-const runBundleAudit = (args) => {
+const runBundle = (args) => {
   const windows = process.platform === 'win32';
   const command = windows ? (process.env.ComSpec ?? 'cmd.exe') : 'bundle';
   const commandArgs = windows
-    ? ['/d', '/c', 'bundle', 'exec', 'bundler-audit', ...args]
-    : ['exec', 'bundler-audit', ...args];
+    ? ['/d', '/c', 'bundle', 'exec', ...args]
+    : ['exec', ...args];
   const result = spawnSync(command, commandArgs, {
     cwd: process.cwd(),
     encoding: 'utf8',
@@ -81,6 +81,8 @@ const runBundleAudit = (args) => {
   }
   return result;
 };
+
+const runBundleAudit = (args) => runBundle(['bundler-audit', ...args]);
 
 const assertUpdateSucceeded = (result) => {
   if (result.status !== 0) {
@@ -118,9 +120,11 @@ const runAudit = () => {
 
   const report = parseReport(audit.stdout);
   evaluateReport(report);
+  const backport = runBundle(['ruby', 'scripts/check-ios-ruby-json.rb']);
+  if (backport.status !== 0) fail(backport.stderr || 'ActiveSupport backport verification failed.');
   console.log(
-    'Ruby build dependency audit accepted only GHSA-8474-xrp6-wh69 '
-      + 'for ActiveSupport 7.2.3.2. The exception expires on 2027-02-13.',
+    'Ruby build dependency audit verified the CocoaPods runtime backport for GHSA-8474-xrp6-wh69. '
+      + 'The lockfile is still affected; the pinned exception expires on 2027-02-13.',
   );
 };
 

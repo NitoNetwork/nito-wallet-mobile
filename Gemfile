@@ -5,7 +5,7 @@ gem 'cocoapods', '1.17.0'
 gem 'xcodeproj', '1.28.1'
 
 # Security floor for CocoaPods URI handling during iOS dependency resolution.
-gem 'addressable', '2.9.2'
+gem 'addressable', '2.10.0'
 
 # Keep the Ruby build-tool audit reproducible in CI and local release checks.
 gem 'bundler-audit', '0.9.3', require: false
