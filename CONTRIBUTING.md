@@ -8,7 +8,7 @@ performance and platform compatibility are welcome.
 1. Open an issue for changes that alter wallet behavior or network compatibility.
 2. Keep each pull request focused and explain user-visible effects.
 3. Add or update tests for every behavioral change.
-4. Run all TypeScript, JavaScript and Rust quality checks documented in README.
+4. Run all TypeScript, JavaScript and Rust quality checks in the [developer guide](docs/DEVELOPMENT.md).
 5. Do not commit generated credentials, wallet secrets, device profiles or build artifacts.
 6. Update public documentation when behavior, dependencies or release steps change.
 
