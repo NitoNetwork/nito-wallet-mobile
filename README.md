@@ -67,7 +67,7 @@ Requirements:
 - JDK 17.0.19+10, Android platform 37.0, Build Tools 37.0.0 and NDK 27.1.12297006
   for Android builds
 - macOS and Xcode 26.6 for iOS device builds
-- Expo SDK 58.0.23 and React Native 0.88.1
+- Expo SDK 58 and React Native 0.88.1 (exact versions in [`package-lock.json`](package-lock.json))
 
 Install and run the source checks:
 

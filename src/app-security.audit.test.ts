@@ -35,7 +35,7 @@ import androidBuildPolicySource from '../plugins/withNitoAndroidBuildPolicy.cjs?
 import androidLintFixesSource from '../plugins/withNitoAndroidLintFixes.cjs?raw';
 import androidPermissionAuditSource from '../scripts/assert-android-permissions.mjs?raw';
 import androidResourcePatchSource from '../scripts/patch-android-splash-resources.mjs?raw';
-import expoFileSystemPatchSource from '../patches/expo-file-system+58.0.13.patch?raw';
+import expoFileSystemPatchSource from '../patches/expo-file-system+58.0.16.patch?raw';
 import expoScreenCapturePatchSource from '../patches/expo-screen-capture+58.0.6.patch?raw';
 import nativeCryptoSource from '../native/nito-wallet-crypto/src/lib.rs?raw';
 import cargoConfigSource from '../.cargo/config.toml?raw';

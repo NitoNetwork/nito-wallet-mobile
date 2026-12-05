@@ -1,8 +1,8 @@
 diff --git a/node_modules/expo/android/build.gradle b/node_modules/expo/android/build.gradle
-index e5ea679..2699f3d 100644
+index 44d5351..352977f 100644
 --- a/node_modules/expo/android/build.gradle
 +++ b/node_modules/expo/android/build.gradle
-@@ -14,14 +14,14 @@ version = '58.0.25'
+@@ -14,14 +14,14 @@ version = '58.1.1'
  
  expoModule {
    // We can't prebuild the module because it depends on the generated files.
@@ -15,9 +15,9 @@ index e5ea679..2699f3d 100644
 +  namespace = "expo.core"
    defaultConfig {
 -    versionCode 1
--    versionName "58.0.25"
+-    versionName "58.1.1"
 +    versionCode = 1
-+    versionName = "58.0.25"
++    versionName = "58.1.1"
      consumerProguardFiles("proguard-rules.pro")
    }
    testOptions {

@@ -1,19 +1,19 @@
 diff --git a/node_modules/expo-file-system/android/build.gradle b/node_modules/expo-file-system/android/build.gradle
-index 404b567..d6168f2 100644
+index 7e75f61..878f01d 100644
 --- a/node_modules/expo-file-system/android/build.gradle
 +++ b/node_modules/expo-file-system/android/build.gradle
 @@ -7,11 +7,11 @@ group = 'host.exp.exponent'
- version = '58.0.13'
+ version = '58.0.16'
  
  android {
 -  namespace "expo.modules.filesystem"
 +  namespace = "expo.modules.filesystem"
    defaultConfig {
 -    versionCode 30
--    versionName "58.0.13"
+-    versionName "58.0.16"
 -    testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
 +    versionCode = 30
-+    versionName = "58.0.13"
++    versionName = "58.0.16"
 +    testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
    }
    testOptions {
