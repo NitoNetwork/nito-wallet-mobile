@@ -28,7 +28,7 @@ const fixture = async (accountKey: typeof HD_ACCOUNT_TEMPLATES[number]['key'] = 
     utxos: Array.from({ length: fundingOutputs }, (_, vout) => ({ txid: parent.id, vout, valueSats: 100_000_000 / fundingOutputs, address: input.address, height: 10,
       confirmations: 200, isCoinbase: false, rawTx: rawParent })),
   };
-  const original = await buildTransparentMultiSend({ mnemonic, snapshot, crypto, changeAddress: change.address,
+  const original = await buildTransparentMultiSend({ feePerVbyte: 2n, mnemonic, snapshot, crypto, changeAddress: change.address,
     outputs: [{ address: destination.address, amountSats: 25_000_000n }, { address: destination.address, amountSats: 5_000_000n }] });
   const lifecycle: TransactionLifecycleRecord = {
     lifecycleId: 'original', walletId: 'wallet', purpose: 'send', state: 'published', txid: original.txid,
@@ -48,7 +48,7 @@ const fixture = async (accountKey: typeof HD_ACCOUNT_TEMPLATES[number]['key'] = 
 describe('Nito replacement transactions', () => {
   it('keeps consolidation output count and split values while moving internal outputs to a fresh address', async () => {
     const f = await fixture('bech32', 32);
-    const consolidation = await prepareUnsignedTransparentConsolidation({ mnemonic, snapshot: f.snapshot,
+    const consolidation = await prepareUnsignedTransparentConsolidation({ feePerVbyte: 2n, mnemonic, snapshot: f.snapshot,
       toAddresses: [f.lifecycle.address!], crypto });
     // Use an actual multi-output template, with three equal internal destinations.
     const template = btc.Transaction.fromPSBT(Buffer.from(consolidation.transactions[0]!.psbtBase64, 'base64'));

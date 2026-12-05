@@ -28,7 +28,6 @@ export const NITO_SIGNER_NETWORK = {
   },
 };
 
-export const DEFAULT_FEE_PER_VBYTE = 2n;
 export const DUST_LIMIT_SATS = 546n;
 export const RBF_SEQUENCE = 0xffff_fffd;
 
@@ -422,7 +421,7 @@ const selectAllSpend = ({
 type CalculateMaxTransparentSendAmountArgs = {
   mnemonic: string;
   snapshot: TransparentWalletSnapshot;
-  feePerVbyte?: bigint;
+  feePerVbyte: bigint;
   changeAddress?: string;
   crypto: NitoWalletCryptoApi;
 } & (
@@ -469,7 +468,7 @@ export const calculateMaxTransparentSendAmount = async (
   const {
     mnemonic,
     snapshot,
-    feePerVbyte = DEFAULT_FEE_PER_VBYTE,
+    feePerVbyte,
     changeAddress,
     crypto,
   } = args;
@@ -565,14 +564,14 @@ export const estimateTransparentMultiSend = async ({
   mnemonic,
   snapshot,
   outputs,
-  feePerVbyte = DEFAULT_FEE_PER_VBYTE,
+  feePerVbyte,
   changeAddress,
   crypto,
 }: {
   mnemonic: string;
   snapshot: TransparentWalletSnapshot;
   outputs: TransparentSendOutput[];
-  feePerVbyte?: bigint;
+  feePerVbyte: bigint;
   changeAddress?: string;
   crypto: NitoWalletCryptoApi;
 }): Promise<TransparentSendEstimate> => {
@@ -693,13 +692,13 @@ export const prepareUnsignedTransparentConsolidation = async ({
   mnemonic,
   snapshot,
   toAddresses,
-  feePerVbyte = DEFAULT_FEE_PER_VBYTE,
+  feePerVbyte,
   crypto,
 }: {
   mnemonic: string;
   snapshot: TransparentWalletSnapshot;
   toAddresses: readonly string[];
-  feePerVbyte?: bigint;
+  feePerVbyte: bigint;
   crypto: NitoWalletCryptoApi;
 }): Promise<UnsignedTransparentConsolidation> => {
   if (toAddresses.length === 0 || toAddresses.some((address) => address.trim() === '')) {
@@ -894,7 +893,7 @@ const prepareUnsignedTransparentTx = async ({
   mnemonic,
   snapshot,
   outputs,
-  feePerVbyte = DEFAULT_FEE_PER_VBYTE,
+  feePerVbyte,
   changeAddress,
   ownedOutputAddresses = [],
   crypto,
@@ -902,7 +901,7 @@ const prepareUnsignedTransparentTx = async ({
   mnemonic: string;
   snapshot: TransparentWalletSnapshot;
   outputs: { address: string; amount: bigint }[];
-  feePerVbyte?: bigint;
+  feePerVbyte: bigint;
   changeAddress?: string;
   ownedOutputAddresses?: readonly string[];
   crypto: NitoWalletCryptoApi;
@@ -1083,14 +1082,14 @@ export const prepareUnsignedTransparentMultiSend = async ({
   mnemonic,
   snapshot,
   outputs,
-  feePerVbyte = DEFAULT_FEE_PER_VBYTE,
+  feePerVbyte,
   changeAddress,
   crypto,
 }: {
   mnemonic: string;
   snapshot: TransparentWalletSnapshot;
   outputs: TransparentSendOutput[];
-  feePerVbyte?: bigint;
+  feePerVbyte: bigint;
   changeAddress?: string;
   crypto: NitoWalletCryptoApi;
 }): Promise<UnsignedTransparentSend> => {
@@ -1114,14 +1113,14 @@ export const buildTransparentMultiSend = async ({
   mnemonic,
   snapshot,
   outputs,
-  feePerVbyte = DEFAULT_FEE_PER_VBYTE,
+  feePerVbyte,
   changeAddress,
   crypto,
 }: {
   mnemonic: string;
   snapshot: TransparentWalletSnapshot;
   outputs: TransparentSendOutput[];
-  feePerVbyte?: bigint;
+  feePerVbyte: bigint;
   changeAddress?: string;
   crypto: NitoWalletCryptoApi;
 }): Promise<PreparedTransparentSend> => {
@@ -1141,13 +1140,13 @@ export const buildTransparentConsolidation = async ({
   mnemonic,
   snapshot,
   toAddress,
-  feePerVbyte = DEFAULT_FEE_PER_VBYTE,
+  feePerVbyte,
   crypto,
 }: {
   mnemonic: string;
   snapshot: TransparentWalletSnapshot;
   toAddress: string;
-  feePerVbyte?: bigint;
+  feePerVbyte: bigint;
   crypto: NitoWalletCryptoApi;
 }): Promise<PreparedTransparentConsolidation> => {
   const unsigned = await prepareUnsignedTransparentConsolidation({
@@ -1174,7 +1173,7 @@ export const buildTransparentSend = ({
   snapshot,
   toAddress,
   amountSats,
-  feePerVbyte = DEFAULT_FEE_PER_VBYTE,
+  feePerVbyte,
   changeAddress,
   crypto,
 }: {
@@ -1182,7 +1181,7 @@ export const buildTransparentSend = ({
   snapshot: TransparentWalletSnapshot;
   toAddress: string;
   amountSats: bigint;
-  feePerVbyte?: bigint;
+  feePerVbyte: bigint;
   changeAddress?: string;
   crypto: NitoWalletCryptoApi;
 }): Promise<PreparedTransparentSend> =>

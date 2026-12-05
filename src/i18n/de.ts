@@ -1,6 +1,17 @@
 import type { TranslationSet } from '../i18n';
 
 export const de: TranslationSet = {
+  'fees.title': "Netzwerkgebühren",
+  'fees.auto': "Automatisch",
+  'fees.manual': "Manueller Satz",
+  'fees.rateLabel': "Gebührensatz in Nitoshis/vB",
+  'fees.hint': "Ein niedriger Satz kann die Bestätigung verzögern. Beim Sperren der Wallet endet der manuelle Modus.",
+  'fees.rate': "{mode}: {rate} Nitoshis/vB",
+  'fees.loading': "Netzwerkgebühr wird abgefragt…",
+  'fees.unavailable': "Keine Gebührenschätzung verfügbar. Erneut versuchen oder einen manuellen Satz eingeben.",
+  'fees.invalidManual': "Gib eine ganze Zahl von 1 bis 10.000 Nitoshis/vB ein.",
+  'fees.belowRelay': "Der Satz liegt unter der Mindestgebühr für die Weiterleitung durch den Server.",
+  'fees.excessive': "Gebühr über der Sicherheitsgrenze: 10.000 Nitoshis/vB oder insgesamt 0,1 NITO.",
   'rbf.cancellation': "Stornierung",
   'rbf.cancelAccepted': "Stornierung übermittelt. Warten auf die Aufnahme in den Mempool.",
   'rbf.cancelMempool': "Stornierung im Mempool, wartet auf Bestätigung.",

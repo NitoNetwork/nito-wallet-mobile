@@ -1,3 +1,4 @@
+import { FeeControls, type FeeControlsModel } from './FeeControls';
 import Constants from 'expo-constants';
 import { useState, type ReactNode } from 'react';
 import {
@@ -393,7 +394,7 @@ function DisplaySettingsSection({
 }
 
 function NetworkSettingsSection({
-  t,
+  t, feeControls,
   language,
   actionLocked,
   pendingAction,
@@ -410,6 +411,7 @@ function NetworkSettingsSection({
   actionLocked: boolean;
   pendingAction: PendingAction | null;
   network: NetworkState;
+  feeControls: FeeControlsModel;
   electrumServerPreference: ElectrumServerPreference;
   historyBusy: boolean;
   onUseCustomElectrumServer: (
@@ -443,6 +445,7 @@ function NetworkSettingsSection({
         valueStyle={styles[NETWORK_STATUS_STYLE_KEYS[network.status]]}
       />
       <SettingsValue label={t('settings.blockHeight')} value={blockHeight} />
+      <FeeControls t={t} model={feeControls} disabled={actionLocked} />
       <SettingsDisclosureRow
         label={`${t('settings.customElectrumTitle')}: ${customElectrumState}`}
         expanded={customElectrumExpanded}
@@ -641,6 +644,7 @@ export function SecurityTab({
     onSelectTheme: (next: ThemeName) => void;
   };
   networkSettings: {
+    feeControls: FeeControlsModel;
     network: NetworkState;
     pendingAction: PendingAction | null;
     electrumServerPreference: ElectrumServerPreference;
@@ -696,6 +700,7 @@ export function SecurityTab({
         t={t}
         language={language}
         actionLocked={actionLocked}
+        feeControls={networkSettings.feeControls}
         pendingAction={networkSettings.pendingAction}
         network={networkSettings.network}
         electrumServerPreference={networkSettings.electrumServerPreference}

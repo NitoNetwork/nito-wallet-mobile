@@ -143,6 +143,7 @@ describe('mobile JavaScript contract against the real Rust C ABI', () => {
 
     const funded = await fundedWallet('taproot', 1, walletCrypto);
     const unsigned = await prepareUnsignedTransparentMultiSend({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot: funded.snapshot,
       crypto: walletCrypto,
@@ -165,6 +166,7 @@ describe('mobile JavaScript contract against the real Rust C ABI', () => {
     const walletCrypto = bindBip39Passphrase(crypto, 'Nito recovery secret');
     const consolidatedWallet = await fundedWallet('taproot', 32, walletCrypto);
     const consolidation = await prepareUnsignedTransparentConsolidation({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot: consolidatedWallet.snapshot,
       toAddresses: [consolidatedWallet.change.address],
@@ -179,6 +181,7 @@ describe('mobile JavaScript contract against the real Rust C ABI', () => {
 
     const funded = await fundedWallet('taproot', 1, walletCrypto);
     const unsigned = await prepareUnsignedTransparentMultiSend({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot: funded.snapshot,
       changeAddress: funded.change.address,
@@ -261,7 +264,7 @@ describe('mobile JavaScript contract against the real Rust C ABI', () => {
     const walletCrypto = bindBip39Passphrase(crypto, 'Nito recovery secret');
     const f = await fundedWallet(key, 1, walletCrypto);
     const sign = vi.spyOn(walletCrypto, 'signPsbt');
-    const unsigned = await prepareUnsignedTransparentMultiSend({ mnemonic, snapshot: f.snapshot, crypto: walletCrypto,
+    const unsigned = await prepareUnsignedTransparentMultiSend({ feePerVbyte: 2n, mnemonic, snapshot: f.snapshot, crypto: walletCrypto,
       changeAddress: f.change.address, outputs: [
         { address: f.destination.address, amountSats: 25_000_000n },
         { address: f.destination.address, amountSats: 5_000_000n },
@@ -308,7 +311,7 @@ describe('mobile JavaScript contract against the real Rust C ABI', () => {
     const family = changeAccountForRecipients([destination.address]);
     expect(family).toBe(key);
     const change = await deriveHdAddress(mnemonic, family, 'internal', 7, crypto);
-    const unsigned = await prepareUnsignedTransparentMultiSend({ mnemonic, snapshot: f.snapshot, crypto,
+    const unsigned = await prepareUnsignedTransparentMultiSend({ feePerVbyte: 2n, mnemonic, snapshot: f.snapshot, crypto,
       changeAddress: change.address, outputs: [{ address: destination.address, amountSats: 10_000_000n }] });
     const signed = await signUnsignedTransparentTx({ mnemonic, transaction: unsigned, crypto });
     const output = signed.walletOutputs.find((item) => item.address === change.address)!;
@@ -333,7 +336,7 @@ describe('mobile JavaScript contract against the real Rust C ABI', () => {
     const nextSnapshot: TransparentWalletSnapshot = { ...f.snapshot, addresses: [scanned],
       utxos: [{ txid: signed.txid, vout: output.vout, valueSats: output.valueSats,
         address: change.address, height: 211, confirmations: 1, isCoinbase: false, rawTx: signed.hex }] };
-    const spending = await prepareUnsignedTransparentMultiSend({ mnemonic, snapshot: nextSnapshot, crypto,
+    const spending = await prepareUnsignedTransparentMultiSend({ feePerVbyte: 2n, mnemonic, snapshot: nextSnapshot, crypto,
       changeAddress: f.change.address, outputs: [{ address: destination.address, amountSats: 1_000_000n }] });
     const spent = await signUnsignedTransparentTx({ mnemonic, transaction: spending, crypto });
     expect(spent.walletInputs[0]?.address).toBe(change.address);
@@ -342,7 +345,7 @@ describe('mobile JavaScript contract against the real Rust C ABI', () => {
 
   it.each(HD_ACCOUNT_TEMPLATES)('signs and finalizes a $key consolidation to an internal Taproot address through Rust', async ({ key }) => {
     const f = await fundedWallet(key, 32);
-    const plan = await prepareUnsignedTransparentConsolidation({ mnemonic, snapshot: f.snapshot,
+    const plan = await prepareUnsignedTransparentConsolidation({ feePerVbyte: 2n, mnemonic, snapshot: f.snapshot,
       toAddresses: [f.change.address], crypto });
     expect(plan.transactions).toHaveLength(1);
     const transaction = plan.transactions[0]!;
@@ -361,7 +364,7 @@ describe('mobile JavaScript contract against the real Rust C ABI', () => {
     const snapshot = { ...first.snapshot, utxos: wallets.flatMap((wallet) => wallet.snapshot.utxos),
       addresses: wallets.map((wallet) => wallet.snapshot.addresses[0]!),
       confirmedSats: 400_000_000, balanceSats: 400_000_000, spendableSats: 400_000_000 };
-    const plan = await prepareUnsignedTransparentMultiSend({ mnemonic, snapshot, crypto,
+    const plan = await prepareUnsignedTransparentMultiSend({ feePerVbyte: 2n, mnemonic, snapshot, crypto,
       changeAddress: first.change.address, outputs: [{ address: first.destination.address, amountSats: 350_000_000n }] });
     expect(plan.inputCount).toBe(4);
     const signed = await signUnsignedTransparentTx({ mnemonic, transaction: plan, crypto });

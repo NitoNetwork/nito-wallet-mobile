@@ -1,6 +1,17 @@
 import type { TranslationSet } from '../i18n';
 
 export const es: TranslationSet = {
+  'fees.title': "Comisiones de red",
+  'fees.auto': "Automática",
+  'fees.manual': "Tarifa manual",
+  'fees.rateLabel': "Tarifa en nitoshis/vB",
+  'fees.hint': "Una tarifa baja puede retrasar la confirmación. El modo manual termina al bloquear la cartera.",
+  'fees.rate': "{mode}: {rate} nitoshis por vB",
+  'fees.loading': "Consultando la comisión de red…",
+  'fees.unavailable': "No hay estimación de red. Vuelve a intentarlo o introduce una tarifa manual.",
+  'fees.invalidManual': "Introduce un número entero entre 1 y 10.000 nitoshis/vB.",
+  'fees.belowRelay': "La tarifa es inferior al mínimo de retransmisión del servidor.",
+  'fees.excessive': "La comisión supera el límite de seguridad: 10.000 nitoshis/vB o 0,1 NITO en total.",
   'rbf.cancellation': "Cancelación",
   'rbf.cancelAccepted': "Cancelación enviada. Esperando su incorporación a la mempool.",
   'rbf.cancelMempool': "Cancelación en la mempool, pendiente de confirmación.",

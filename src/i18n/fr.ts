@@ -1,6 +1,17 @@
 import type { TranslationSet } from '../i18n';
 
 export const fr: TranslationSet = {
+  'fees.title': "Frais réseau",
+  'fees.auto': "Automatique",
+  'fees.manual': "Taux manuel",
+  'fees.rateLabel': "Taux en nitoshis/vB",
+  'fees.hint': "Un taux bas peut retarder la confirmation. Le mode manuel prend fin au verrouillage du wallet.",
+  'fees.rate': "{mode} : {rate} nitoshis/vB",
+  'fees.loading': "Estimation des frais réseau…",
+  'fees.unavailable': "Estimation réseau indisponible. Réessaie ou saisis un taux manuel.",
+  'fees.invalidManual': "Saisis un nombre entier de 1 à 10 000 nitoshis/vB.",
+  'fees.belowRelay': "Ce taux est inférieur au minimum de relais annoncé par le serveur.",
+  'fees.excessive': "Les frais dépassent la limite de sécurité : 10 000 nitoshis/vB ou 0,1 NITO au total.",
   'rbf.cancellation': "Annulation",
   'rbf.cancelAccepted': "Annulation transmise. En attente d’intégration dans la mempool.",
   'rbf.cancelMempool': "Annulation présente dans la mempool, en attente de confirmation.",

@@ -1,3 +1,4 @@
+import { prepareUnsignedTransparentConsolidationReview } from './reviewedFees';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ScannedAddress, TransparentWalletSnapshot } from './transparentScan';
@@ -47,11 +48,22 @@ const makeConsolidationSnapshot = async (count: number, valueSats: number): Prom
 };
 
 describe('consolidation multi-output', () => {
+  it('uses the selected rate for the entire batch and caps the actual aggregate fee', async () => {
+    const snapshot = await makeConsolidationSnapshot(21, 100_000_000);
+    const args = { mnemonic, snapshot, toAddresses: [snapshot.addresses[0]!.address], crypto };
+    const automatic = await prepareUnsignedTransparentConsolidationReview(args, { mode: 'auto', rate: 2n });
+    const manual = await prepareUnsignedTransparentConsolidationReview(args, { mode: 'manual', rate: 6n });
+    expect(manual.totalFeeSats).toBeGreaterThan(automatic.totalFeeSats);
+    expect(manual.feeQuote.rate).toBe(6n);
+    await expect(prepareUnsignedTransparentConsolidationReview(args, { mode: 'manual', rate: 10_000n }))
+      .rejects.toMatchObject({ issue: 'excessive' });
+  });
   it('splits confirmed UTXOs into equal outputs on the primary address', async () => {
     const snapshot = await makeConsolidationSnapshot(21, 100_000);
     const primary = snapshot.addresses[0]!.address;
 
     const plan = await buildTransparentConsolidation({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot,
       toAddress: primary,
@@ -94,6 +106,7 @@ describe('consolidation multi-output', () => {
 
     const primary = snapshot.addresses[0]!.address;
     const plan = await buildTransparentConsolidation({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot,
       toAddress: primary,
@@ -117,6 +130,7 @@ describe('consolidation multi-output', () => {
     const primary = snapshot.addresses[0]!.address;
 
     const plan = await buildTransparentConsolidation({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot,
       toAddress: primary,
@@ -137,6 +151,7 @@ describe('consolidation multi-output', () => {
     const primary = snapshot.addresses[0]!.address;
 
     const plan = await buildTransparentConsolidation({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot,
       toAddress: primary,
@@ -158,7 +173,7 @@ describe('consolidation multi-output', () => {
     const primary = snapshot.addresses[0]!.address;
 
     await expect(
-      buildTransparentConsolidation({ mnemonic, snapshot, toAddress: primary, crypto }),
+      buildTransparentConsolidation({ feePerVbyte: 2n, mnemonic, snapshot, toAddress: primary, crypto }),
     ).rejects.toMatchObject({
       name: 'TransparentSendError',
       code: 'consolidation-unavailable',
@@ -170,7 +185,7 @@ describe('consolidation multi-output', () => {
     const primary = snapshot.addresses[0]!.address;
 
     await expect(
-      buildTransparentConsolidation({ mnemonic, snapshot, toAddress: primary, crypto }),
+      buildTransparentConsolidation({ feePerVbyte: 2n, mnemonic, snapshot, toAddress: primary, crypto }),
     ).rejects.toMatchObject({
       name: 'TransparentSendError',
       code: 'consolidation-not-enough-utxos',
@@ -186,6 +201,7 @@ describe('consolidation multi-output', () => {
     const deriveAddresses = vi.fn(crypto.deriveAddresses);
     const signPsbt = vi.fn(crypto.signPsbt);
     const plan = await prepareUnsignedTransparentConsolidation({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot,
       toAddresses: destinations.map(({ address }) => address),

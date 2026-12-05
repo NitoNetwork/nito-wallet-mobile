@@ -1,3 +1,4 @@
+import { DraftMaximum, feeReviewChanged, prepareUnsignedTransparentMultiSendReview } from './reviewedFees';
 import { describe, expect, it, vi } from 'vitest';
 import * as btc from '@scure/btc-signer';
 
@@ -68,6 +69,55 @@ const makeSnapshot = async (): Promise<TransparentWalletSnapshot> => {
 };
 
 describe('transparent send builder', () => {
+  it('reuses draft Maximum only for the same snapshot, rate, destination and fixed amounts', async () => {
+    const snapshot = await makeSnapshot();
+    const address = snapshot.addresses[0]!.address;
+    const args = { mnemonic, snapshot, outputs: [1000n, 0n].map((amountSats) => ({ address, amountSats })), crypto,
+      changeAddress: address, targetIndex: 1, feePerVbyte: 5n };
+    const draft = new DraftMaximum();
+    const initial = draft.quote(args);
+    expect(draft.quote({ ...args, outputs: [args.outputs[0]!, { address, amountSats: 8000n }] })).toBe(initial);
+    const changed = draft.quote({ ...args, feePerVbyte: 7n });
+    expect((await changed).amountSats).toBeLessThan((await initial).amountSats);
+    const other = draft.quote({ ...args, outputs: [{ address, amountSats: 3000n }, args.outputs[1]!] });
+    expect((await other).amountSats).toBe((await initial).amountSats - 2000n);
+    const alternate = await deriveHdAddress(mnemonic, 'taproot', 'external', 1, crypto);
+    const newDestination = draft.quote({ ...args, outputs: [args.outputs[0]!, { address: alternate.address, amountSats: 0n }] });
+    const newSnapshot = draft.quote({ ...args, snapshot: { ...snapshot } });
+    draft.clear();
+    const afterReset = draft.quote(args);
+    for (const quote of [newDestination, newSnapshot, afterReset]) {
+      expect(quote).not.toBe(initial);
+      expect((await quote).feeSats).toBeGreaterThan(0);
+    }
+  });
+
+  it('reprices only Maximum and requires a second approval before signing a changed rate', async () => {
+    const snapshot = await makeSnapshot();
+    const address = snapshot.addresses[0]!.address;
+    const args = { mnemonic, snapshot, outputs: [1000n, 0n, 2000n].map((amountSats) => ({ address, amountSats })), crypto, changeAddress: address };
+    const mode = 'auto' as const;
+    let review = await prepareUnsignedTransparentMultiSendReview(args, { mode, rate: 2n }, 1);
+    const original = review;
+    const sign = vi.fn();
+    const confirm = async () => {
+      if (await feeReviewChanged(review.feeQuote, async () => ({ mode, rate: 5n }), async (quote) => {
+        review = await prepareUnsignedTransparentMultiSendReview({ ...args, outputs: review.recipients }, quote, review.maxIndex);
+      })) return;
+      sign(review);
+    };
+    await confirm();
+    expect(sign).not.toHaveBeenCalled();
+    expect(review.recipients.map((o) => o.amountSats)).toEqual([1000n, BigInt(snapshot.spendableSats - review.feeSats) - 3000n, 2000n]);
+    expect(review.feeSats).toBeGreaterThan(original.feeSats);
+    expect(review.recipients[1]!.amountSats).toBeLessThan(original.recipients[1]!.amountSats);
+    await confirm();
+    expect(sign).toHaveBeenCalledExactlyOnceWith(review);
+    const fixedOutputs = [{ address, amountSats: 800_000n }];
+    const fixed = await prepareUnsignedTransparentMultiSendReview({ ...args, outputs: fixedOutputs }, { mode: 'manual', rate: 7n }, null);
+    expect(fixed.recipients).toEqual(fixedOutputs);
+    expect(fixed.feeQuote).toEqual({ mode: 'manual', rate: 7n });
+  });
   it('chooses Core-compatible change for each family and mixed recipients independently of their order', async () => {
     const addresses = await Promise.all(HD_ACCOUNT_TEMPLATES.map(({ key }) => deriveHdAddress(mnemonic, key, 'external', 0, crypto)));
     for (const [index, address] of addresses.entries()) {
@@ -88,7 +138,7 @@ describe('transparent send builder', () => {
       ...snapshot.utxos[0]!, valueSats, txid: `${index + 1}`.repeat(64),
     }));
     snapshot.spendableSats = snapshot.utxos.reduce((sum, utxo) => sum + utxo.valueSats, 0);
-    const prepared = await prepareUnsignedTransparentMultiSend({ mnemonic, snapshot,
+    const prepared = await prepareUnsignedTransparentMultiSend({ feePerVbyte: 2n, mnemonic, snapshot,
       outputs: [{ address: snapshot.addresses[0]!.address, amountSats }], crypto });
     if (amountSats === 9_000_000n) expect(prepared.walletInputs.map((input) => input.valueSats)).toEqual([10_000_000]);
     if (amountSats === 19_000_000_000n) expect(prepared.walletInputs.map((input) => input.valueSats)).toEqual([20_000_000_000]);
@@ -102,7 +152,7 @@ describe('transparent send builder', () => {
     snapshot.utxos = [9_000_000, 10_000_000, 20_000_000].map((valueSats, index) => ({
       ...snapshot.utxos[0]!, valueSats, txid: `${index + 1}`.repeat(64), isCoinbase: index === 1, confirmations: 1,
     }));
-    const prepared = await prepareUnsignedTransparentMultiSend({ mnemonic, snapshot,
+    const prepared = await prepareUnsignedTransparentMultiSend({ feePerVbyte: 2n, mnemonic, snapshot,
       outputs: [{ address: snapshot.addresses[0]!.address, amountSats: 9_000_000n }], crypto });
     expect(prepared.walletInputs.map((input) => input.valueSats)).toEqual([20_000_000]);
   });
@@ -152,7 +202,7 @@ describe('transparent send builder', () => {
     const select = vi.mocked(btc.selectUTXO);
     select.mockClear();
     try {
-      const prepared = await prepareUnsignedTransparentMultiSend({ mnemonic, snapshot, crypto,
+      const prepared = await prepareUnsignedTransparentMultiSend({ feePerVbyte: 2n, mnemonic, snapshot, crypto,
         outputs: [{ address: snapshot.addresses[0]!.address, amountSats: 9_000_000n }] });
       expect(prepared.walletInputs.map((input) => input.valueSats)).toEqual([10_000_000]);
       expect(select.mock.calls.length).toBeLessThanOrEqual(26);
@@ -191,6 +241,7 @@ describe('transparent send builder', () => {
 
   it('rejects a final recipient total above the consensus money limit', async () => {
     await expect(buildTransparentMultiSend({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot: await makeSnapshot(),
       outputs: [
@@ -244,12 +295,14 @@ describe('transparent send builder', () => {
     snapshot.addresses[0]!.balance = { confirmedSats: 100_000_000_000, unconfirmedSats: 0, totalSats: 100_000_000_000 };
 
     const max = await calculateMaxTransparentSendAmount({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot,
       toAddress: 'nito1qcr8te4kr609gcawutmrza0j4xv80jy8z540c02',
       crypto,
     });
     const tx = await buildTransparentSend({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot,
       toAddress: 'nito1qcr8te4kr609gcawutmrza0j4xv80jy8z540c02',
@@ -268,6 +321,7 @@ describe('transparent send builder', () => {
 
     await expect(
       buildTransparentSend({
+        feePerVbyte: 2n,
         mnemonic,
         snapshot,
         toAddress: 'nito1qcr8te4kr609gcawutmrza0j4xv80jy8z540c02',
@@ -307,6 +361,7 @@ describe('transparent send builder', () => {
     });
 
     await expect(buildTransparentSend({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot,
       toAddress: 'nito1qcr8te4kr609gcawutmrza0j4xv80jy8z540c02',
@@ -332,6 +387,7 @@ describe('transparent send builder', () => {
       },
     ];
     const max = await calculateMaxTransparentSendAmount({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot,
       outputs,
@@ -339,6 +395,7 @@ describe('transparent send builder', () => {
       crypto,
     });
     const tx = await buildTransparentMultiSend({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot,
       outputs: [
@@ -372,13 +429,13 @@ describe('transparent send builder', () => {
     const common = { mnemonic, snapshot, outputs, crypto, changeAddress: taproot.address };
     const select = vi.mocked(btc.selectUTXO);
     select.mockClear();
-    const quote = await calculateMaxTransparentSendAmount({ ...common, targetIndex: 1 });
+    const quote = await calculateMaxTransparentSendAmount({ feePerVbyte: 2n, ...common, targetIndex: 1 });
     expect(quote).toEqual({ amountSats: 64_999_998_168n, feeSats: 1832, inputCount: 11, outputCount: 4, changeUsed: false });
     expect(select.mock.calls.filter(([, , strategy]) => strategy === 'accumBiggest').length).toBeLessThanOrEqual(2);
     expect(select.mock.calls.length).toBeLessThanOrEqual(5);
     expect(select.mock.calls.some(([, , strategy, options]) => strategy === 'all' && options.createTx === false)).toBe(true);
     expect(outputs[1]!.amountSats).toBe(0n);
-    const build = (amount: bigint) => prepareUnsignedTransparentMultiSend({ ...common,
+    const build = (amount: bigint) => prepareUnsignedTransparentMultiSend({ feePerVbyte: 2n, ...common,
       outputs: outputs.map((out, i) => i === 1 ? { ...out, amountSats: amount } : out),
     });
     const plan = await build(quote.amountSats);
@@ -401,11 +458,11 @@ describe('transparent send builder', () => {
   it('accepts exactly dust after fees, but not one unit below', async () => {
     const snapshot = await makeSnapshot();
     const args = { mnemonic, snapshot, toAddress: snapshot.addresses[0]!.address, crypto };
-    const { feeSats } = await calculateMaxTransparentSendAmount(args);
+    const { feeSats } = await calculateMaxTransparentSendAmount({ ...args, feePerVbyte: 2n });
     snapshot.utxos[0]!.valueSats = Number(DUST_LIMIT_SATS) + feeSats;
-    expect((await calculateMaxTransparentSendAmount(args)).amountSats).toBe(DUST_LIMIT_SATS);
+    expect((await calculateMaxTransparentSendAmount({ ...args, feePerVbyte: 2n })).amountSats).toBe(DUST_LIMIT_SATS);
     snapshot.utxos[0]!.valueSats--;
-    await expect(calculateMaxTransparentSendAmount(args)).rejects.toMatchObject({ code: 'insufficient-funds' });
+    await expect(calculateMaxTransparentSendAmount({ ...args, feePerVbyte: 2n })).rejects.toMatchObject({ code: 'insufficient-funds' });
   });
 
   it('caps the sum of recipients at MAX_MONEY even when the snapshot could fund more', async () => {
@@ -415,7 +472,7 @@ describe('transparent send builder', () => {
     }));
     const address = snapshot.addresses[0]!.address;
     const fixed = 100_000n;
-    const quote = await calculateMaxTransparentSendAmount({ mnemonic, snapshot, crypto, targetIndex: 0,
+    const quote = await calculateMaxTransparentSendAmount({ feePerVbyte: 2n, mnemonic, snapshot, crypto, targetIndex: 0,
       outputs: [{ address, amountSats: 0n }, { address, amountSats: fixed }],
     });
     expect(quote.amountSats + fixed).toBe(MAX_MONEY_SATS);
@@ -434,6 +491,7 @@ describe('transparent send builder', () => {
       amountSats: 0n,
     };
     const max = await calculateMaxTransparentSendAmount({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot,
       outputs: [fixed, target],
@@ -441,12 +499,14 @@ describe('transparent send builder', () => {
       crypto,
     });
     const noChange = await buildTransparentMultiSend({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot,
       outputs: [fixed, { ...target, amountSats: max.amountSats }],
       crypto,
     });
     const withChange = await buildTransparentMultiSend({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot,
       outputs: [fixed, { ...target, amountSats: 10_000_000n }],
@@ -461,6 +521,7 @@ describe('transparent send builder', () => {
   it('rejects the whole multi-recipient send when one output is dust', async () => {
     const secondRecipient = await deriveP2wpkhAddress(mnemonic, 'external', 1, crypto);
     await expect(buildTransparentMultiSend({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot: await makeSnapshot(),
       outputs: [
@@ -483,6 +544,7 @@ describe('transparent send builder', () => {
   it('keeps duplicate recipients as distinct valid outputs', async () => {
     const address = 'nito1qcr8te4kr609gcawutmrza0j4xv80jy8z540c02';
     const tx = await buildTransparentMultiSend({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot: await makeSnapshot(),
       outputs: [
@@ -504,6 +566,7 @@ describe('transparent send builder', () => {
     const address = 'nito1qcr8te4kr609gcawutmrza0j4xv80jy8z540c02';
     const amountSats = 25_000_000n;
     const single = await buildTransparentSend({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot,
       toAddress: address,
@@ -511,6 +574,7 @@ describe('transparent send builder', () => {
       crypto,
     });
     const multi = await buildTransparentMultiSend({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot,
       outputs: [{ address, amountSats }],
@@ -523,6 +587,7 @@ describe('transparent send builder', () => {
   it('quotes fees before signing and rejects an entered total equal to the available balance', async () => {
     const snapshot = await makeSnapshot();
     const quote = await estimateTransparentMultiSend({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot,
       outputs: [{
@@ -555,6 +620,7 @@ describe('transparent send builder', () => {
       amountSats: 25_000_000n,
     }];
     const preview = await prepareUnsignedTransparentMultiSend({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot,
       outputs,
@@ -566,6 +632,7 @@ describe('transparent send builder', () => {
     expect(preview).not.toHaveProperty('hex');
 
     const rebuilt = await prepareUnsignedTransparentMultiSend({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot,
       outputs,
@@ -612,6 +679,7 @@ describe('transparent send builder', () => {
   it('refuses a reviewed plan when its selected input disappeared before signing', async () => {
     const snapshot = await makeSnapshot();
     const transaction = await prepareUnsignedTransparentMultiSend({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot,
       outputs: [{
@@ -631,12 +699,14 @@ describe('transparent send builder', () => {
     const snapshot = await makeSnapshot();
     const address = 'nito1qcr8te4kr609gcawutmrza0j4xv80jy8z540c02';
     const reviewed = await prepareUnsignedTransparentMultiSend({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot,
       outputs: [{ address, amountSats: 25_000_000n }],
       crypto,
     });
     const altered = await prepareUnsignedTransparentMultiSend({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot,
       outputs: [{ address, amountSats: 20_000_000n }],
@@ -693,6 +763,7 @@ describe('transparent send builder', () => {
     }];
 
     const transaction = await buildTransparentSend({
+      feePerVbyte: 2n,
       mnemonic,
       snapshot,
       toAddress: 'nito1qcr8te4kr609gcawutmrza0j4xv80jy8z540c02',

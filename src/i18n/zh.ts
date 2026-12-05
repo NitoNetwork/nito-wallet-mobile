@@ -1,6 +1,17 @@
 import type { TranslationSet } from '../i18n';
 
 export const zh: TranslationSet = {
+  'fees.title': "网络手续费",
+  'fees.auto': "自动估算",
+  'fees.manual': "手动费率",
+  'fees.rateLabel': "费率（nitoshis/vB）",
+  'fees.hint': "费率较低时确认可能延迟。钱包锁定后会恢复自动模式。",
+  'fees.rate': "{mode}：{rate} nitoshis/vB",
+  'fees.loading': "正在查询网络手续费…",
+  'fees.unavailable': "暂无网络费率估算。请重试或手动输入费率。",
+  'fees.invalidManual': "请输入 1 至 10,000 之间的整数，单位为 nitoshis/vB。",
+  'fees.belowRelay': "此费率低于服务器的最低转发费率。",
+  'fees.excessive': "手续费超过安全上限：费率 10,000 nitoshis/vB，或总额 0.1 NITO。",
   'rbf.cancellation': "取消交易",
   'rbf.cancelAccepted': "取消交易已提交，等待进入内存池。",
   'rbf.cancelMempool': "取消交易已在内存池中，等待确认。",

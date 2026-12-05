@@ -1,6 +1,17 @@
 import type { TranslationSet } from '../i18n';
 
 export const pt: TranslationSet = {
+  'fees.title': "Taxas de rede",
+  'fees.auto': "Automática",
+  'fees.manual': "Taxa manual",
+  'fees.rateLabel': "Taxa em nitoshis/vB",
+  'fees.hint': "Uma taxa baixa pode atrasar a confirmação. O modo manual termina ao bloquear a carteira.",
+  'fees.rate': "{mode}: {rate} nitoshis por vB",
+  'fees.loading': "A consultar a taxa de rede…",
+  'fees.unavailable': "A estimativa da rede não está disponível. Tenta novamente ou introduz uma taxa manual.",
+  'fees.invalidManual': "Introduz um número inteiro entre 1 e 10 000 nitoshis/vB.",
+  'fees.belowRelay': "A taxa é inferior ao mínimo de retransmissão do servidor.",
+  'fees.excessive': "A taxa excede o limite de segurança: 10 000 nitoshis/vB ou 0,1 NITO no total.",
   'rbf.cancellation': "Cancelamento",
   'rbf.cancelAccepted': "Cancelamento enviado. A aguardar a inclusão na mempool.",
   'rbf.cancelMempool': "Cancelamento na mempool, a aguardar confirmação.",

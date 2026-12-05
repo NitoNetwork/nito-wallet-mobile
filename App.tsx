@@ -172,22 +172,22 @@ import {
 } from './src/services/transactionRecovery';
 import { type TransparentWalletSnapshot } from './src/wallet/transparentScan';
 import {
-  assertTransparentSendFitsAvailable,
   assertTransparentConsolidationPlanMatches,
   assertTransparentSendPlanMatches,
   assertUnsignedTransparentInputsAvailable,
-  calculateMaxTransparentSendAmount,
   changeAccountForRecipients,
   estimateTransparentMultiSend,
   isTransparentSendReviewChanged,
   parseNitoAmountToSats,
-  prepareUnsignedTransparentConsolidation,
-  prepareUnsignedTransparentMultiSend,
   signUnsignedTransparentTx,
-  type UnsignedTransparentConsolidation,
-  type UnsignedTransparentSend,
   type TransparentSendOutput,
 } from './src/wallet/transparentSend';
+import { useWalletFees } from './src/services/useWalletFees';
+import { checkOperationFee, FeePolicyError, type FeeChoice } from './src/wallet/feePolicy';
+import {
+  DraftMaximum, feeReviewChanged, outputsForFee, prepareUnsignedTransparentConsolidationReview, prepareUnsignedTransparentMultiSendReview,
+  type ReviewedConsolidation, type ReviewedSend,
+} from './src/wallet/reviewedFees';
 import { makeConsolidationTranslator } from './src/i18n.consolidation';
 import { useAutoLockTimeout } from './src/hooks/useAutoLockTimeout';
 import { useLanguage } from './src/hooks/useLanguage';
@@ -300,7 +300,7 @@ const translatedErrorMessage = (
   t: Translator,
   fallback: string,
   operation: string,
-): string => userFacingErrorMessage(
+): string => caught instanceof FeePolicyError ? t(`fees.${caught.issue}`) : userFacingErrorMessage(
   caught,
   fallback,
   t('errors.walletStorageUnavailable'),
@@ -566,9 +566,25 @@ function WalletApp({ theme, onSelectTheme }: {
   const [sendRecipients, setSendRecipients] = useState<SendRecipientDraft[]>(initialSendRecipients);
   const nextSendRecipientIdRef = useRef(2);
   const qrRecipientIdRef = useRef<number | null>(null);
+  const maxRecipient = useRef<number | null>(null);
+  const [draftMaximum] = useState(() => new DraftMaximum());
+  const feeContext = useCallback(() => {
+    const current = walletRef.current;
+    const client = electrumClientRef.current;
+    const session = current && walletNetworkController.sessions.capture(current.walletId);
+    if (!client || !session) return null;
+    return { client, isCurrent: () => client.connected && client === electrumClientRef.current
+      && walletNetworkController.isCurrent(session) && screenRef.current === 'wallet' };
+  }, [walletNetworkController]);
+  const fees = useWalletFees(feeContext, !!wallet && screen === 'wallet' && network.status === 'connected'
+    && (walletTab === 'home' || walletTab === 'send' || walletTab === 'security'), network.height, network.serverUrl);
+  const { reset: resetFees } = fees;
+  const displayedFeeState = network.status === 'connected' ? fees.state : network.status === 'syncing'
+    ? { kind: 'loading' as const } : { kind: 'error' as const, issue: 'unavailable' as const };
+  const activeQuote = displayedFeeState.kind === 'ready' ? displayedFeeState.quote : null;
   const [sendEstimate, setSendEstimate] = useState<SendEstimateState | null>(null);
   const [sendEstimatePending, setSendEstimatePending] = useState(false);
-  const [preparedTx, setPreparedTx] = useState<UnsignedTransparentSend | null>(null);
+  const [preparedTx, setPreparedTx] = useState<ReviewedSend | null>(null);
   const [financialReviewChanged, setFinancialReviewChanged] = useState(false);
   const [rbfReview, setRbfReview] = useState<RbfQuote | null>(null);
   const [replacementError, setReplacementError] = useState('');
@@ -579,7 +595,7 @@ function WalletApp({ theme, onSelectTheme }: {
     setRbfReview(null);
   }, []);
   const [preparedConsolidation, setPreparedConsolidation] =
-    useState<UnsignedTransparentConsolidation | null>(null);
+    useState<ReviewedConsolidation | null>(null);
   const [broadcasting, setBroadcasting] = useState(false);
   const [seedSaved, setSeedSaved] = useState(false);
   const [vaultUnlockMode, setVaultUnlockMode] = useState<'password' | 'biometric'>('password');
@@ -680,10 +696,10 @@ function WalletApp({ theme, onSelectTheme }: {
     const stateTimer = setTimeout(() => {
       if (cancelled) return;
       setSendEstimate(null);
-      setSendEstimatePending(canEstimate);
+      setSendEstimatePending(canEstimate && !!activeQuote);
     }, 0);
 
-    if (!canEstimate || !wallet || !network.snapshot) {
+    if (!canEstimate || !wallet || !network.snapshot || !activeQuote) {
       return () => {
         cancelled = true;
         clearTimeout(stateTimer);
@@ -718,18 +734,18 @@ function WalletApp({ theme, onSelectTheme }: {
     const snapshot = network.snapshot;
     const timer = setTimeout(() => {
       const walletCrypto = cryptoForWallet(wallet);
-      void deriveHdAddress(wallet.mnemonic, changeAccount, 'internal', 0, walletCrypto).then((previewChange) => (
-        estimateTransparentMultiSend({
-          mnemonic: wallet.mnemonic,
-          snapshot,
-          outputs,
-          changeAddress: previewChange.address,
-          crypto: walletCrypto,
-        })
-      )).then((estimate) => {
+      void deriveHdAddress(wallet.mnemonic, changeAccount, 'internal', 0, walletCrypto).then(async (previewChange) => {
+        const args = { mnemonic: wallet.mnemonic, snapshot, outputs, changeAddress: previewChange.address,
+          feePerVbyte: activeQuote.rate, crypto: walletCrypto };
+        const target = sendRecipients.findIndex((recipient) => recipient.id === maxRecipient.current);
+        const priced = await outputsForFee(args, target < 0 ? null : target, draftMaximum);
+        const estimate = await estimateTransparentMultiSend({ ...args, outputs: priced });
+        if (estimate.fitsAvailable) checkOperationFee(estimate.feeSats);
+        return estimate;
+      }).then((estimate) => {
         if (cancelled) return;
         const summary = summarizeRecipientSpend(
-          outputs.map((output) => output.amountSats),
+          [estimate.amountSats],
           BigInt(estimate.feeSats),
           BigInt(snapshot.spendableSats),
         );
@@ -753,7 +769,7 @@ function WalletApp({ theme, onSelectTheme }: {
       clearTimeout(stateTimer);
       clearTimeout(timer);
     };
-  }, [network.snapshot, network.status, sendRecipients, wallet]);
+  }, [activeQuote, draftMaximum, network.snapshot, network.status, sendRecipients, wallet]);
 
   useEffect(() => {
     historyPageRef.current = historyPage;
@@ -785,6 +801,8 @@ function WalletApp({ theme, onSelectTheme }: {
 
   const resetSendDraft = useCallback(() => {
     clearRbfReview();
+    maxRecipient.current = null;
+    draftMaximum.clear();
     nextSendRecipientIdRef.current = 2;
     qrRecipientIdRef.current = null;
     setSendRecipients(initialSendRecipients());
@@ -792,7 +810,7 @@ function WalletApp({ theme, onSelectTheme }: {
     setSendEstimate(null);
     setSendEstimatePending(false);
     setFinancialReviewChanged(false);
-  }, [clearRbfReview]);
+  }, [clearRbfReview, draftMaximum]);
 
   const applyVaultTransition = useCallback((event: VaultSessionEvent) => {
     const next = transitionVaultSession(vaultSessionStateRef.current, event);
@@ -1003,6 +1021,7 @@ function WalletApp({ theme, onSelectTheme }: {
     setHistorySyncing(false);
     setBroadcasting(false);
     publishNetworkState(nextNetwork, nextWallet.walletId);
+    resetFees();
     resetSendDraft();
     setPreparedTx(null);
     setPreparedConsolidation(null);
@@ -2222,6 +2241,7 @@ function WalletApp({ theme, onSelectTheme }: {
     if (walletLockAppliedRef.current) return;
     walletLockAppliedRef.current = true;
     lockedDuringSessionRef.current = true;
+    resetFees();
     applyVaultTransition({ type: 'lock' });
     historyEnrichmentRetryScheduler.cancel();
     transactionBroadcastRetryScheduler.cancel();
@@ -2288,6 +2308,7 @@ function WalletApp({ theme, onSelectTheme }: {
     transactionBroadcastRetryScheduler,
     resetFeedback,
     transactionTrackingController,
+    resetFees,
     resetSendDraft,
     publishNetworkState,
     setReceiveAddressBusy,
@@ -2669,6 +2690,24 @@ function WalletApp({ theme, onSelectTheme }: {
     });
   };
 
+  const selectFee = (choice: FeeChoice) => {
+    fees.select(choice);
+    setPreparedTx(null);
+    setPreparedConsolidation(null);
+    setFinancialReviewChanged(false);
+    resetFeedback();
+  };
+
+  const feeControls = { choice: fees.choice, state: displayedFeeState, select: selectFee, refresh: fees.refresh };
+
+  const showMaximumFromReview = (plan: ReviewedSend) => {
+    if (plan.maxIndex === null) return;
+    const id = maxRecipient.current;
+    const amount = satoshisToNitoInput(plan.recipients[plan.maxIndex]!.amountSats);
+    setSendRecipients((list) => list.some((r) => r.id === id && r.amount !== amount)
+      ? list.map((r) => r.id === id ? { ...r, amount } : r) : list);
+  };
+
   const prepareTransparentSend = async () => {
     await runExclusiveAction('prepare', async () => {
     clearRbfReview();
@@ -2686,6 +2725,7 @@ function WalletApp({ theme, onSelectTheme }: {
       return;
     }
 
+    const session = feeContext();
     try {
       setPreparedTx(null);
       setPreparedConsolidation(null);
@@ -2700,30 +2740,19 @@ function WalletApp({ theme, onSelectTheme }: {
         0,
         cryptoForWallet(wallet),
       );
-      const estimate = await estimateTransparentMultiSend({
-        mnemonic: wallet.mnemonic,
-        snapshot: network.snapshot,
-        outputs,
-        changeAddress: previewChange.address,
-        crypto: cryptoForWallet(wallet),
-      });
-      const summary = summarizeRecipientSpend(
-        outputs.map((output) => output.amountSats),
-        BigInt(estimate.feeSats),
-        BigInt(network.snapshot.spendableSats),
-      );
-      assertTransparentSendFitsAvailable(estimate.fitsAvailable && summary.fitsAvailable);
-      const tx = await prepareUnsignedTransparentMultiSend({
-        mnemonic: wallet.mnemonic,
-        snapshot: network.snapshot,
-        outputs,
-        changeAddress: previewChange.address,
-        crypto: cryptoForWallet(wallet),
-      });
-
+      const quote = await fees.resolve();
+      const target = sendRecipients.findIndex((r) => r.id === maxRecipient.current);
+      const tx = await prepareUnsignedTransparentMultiSendReview({
+        mnemonic: wallet.mnemonic, snapshot: network.snapshot, outputs,
+        changeAddress: previewChange.address, crypto: cryptoForWallet(wallet),
+      }, quote, target < 0 ? null : target, draftMaximum);
+      if (!session?.isCurrent()) return;
+      if (target >= 0 && tx.recipients[target]?.amountSats !== outputs[target]?.amountSats) setFinancialReviewChanged(true);
+      showMaximumFromReview(tx);
       setPreparedConsolidation(null);
       setPreparedTx(tx);
     } catch (caught) {
+      if (session && !session.isCurrent()) return;
       setPreparedTx(null);
       setError(translatedTransparentSendError(
         caught,
@@ -2752,7 +2781,9 @@ function WalletApp({ theme, onSelectTheme }: {
         return;
       }
 
+      const session = feeContext();
       try {
+        const quote = await fees.resolve();
         const previewChange = await deriveHdAddress(
           wallet.mnemonic,
           changeAccountForRecipients(sendRecipients.map(({ address }) => address)),
@@ -2764,7 +2795,8 @@ function WalletApp({ theme, onSelectTheme }: {
           address: recipient.address,
           amountSats: index === targetIndex ? 0n : parseNitoAmountToSats(recipient.amount),
         }));
-        const max = await calculateMaxTransparentSendAmount({
+        const max = await draftMaximum.quote({
+          feePerVbyte: quote.rate,
           mnemonic: wallet.mnemonic,
           snapshot: network.snapshot,
           outputs,
@@ -2773,6 +2805,9 @@ function WalletApp({ theme, onSelectTheme }: {
           crypto: cryptoForWallet(wallet),
         });
 
+        checkOperationFee(max.feeSats);
+        if (!session?.isCurrent()) return;
+        maxRecipient.current = recipientId;
         setSendRecipients((current) => current.map((recipient) => (
           recipient.id === recipientId
             ? { ...recipient, amount: satoshisToNitoInput(max.amountSats) }
@@ -2782,6 +2817,7 @@ function WalletApp({ theme, onSelectTheme }: {
         setPreparedConsolidation(null);
         setFinancialReviewChanged(false);
       } catch (caught) {
+        if (session && !session.isCurrent()) return;
         setPreparedTx(null);
         setPreparedConsolidation(null);
         setError(translatedTransparentSendError(
@@ -2799,6 +2835,7 @@ function WalletApp({ theme, onSelectTheme }: {
     field: SendRecipientField,
     value: string,
   ) => {
+    if (field === 'amount' && maxRecipient.current === recipientId) maxRecipient.current = null;
     setSendRecipients((current) => current.map((recipient) => (
       recipient.id === recipientId ? { ...recipient, [field]: value } : recipient
     )));
@@ -2820,6 +2857,7 @@ function WalletApp({ theme, onSelectTheme }: {
   };
 
   const removeSendRecipient = (recipientId: number) => {
+    if (maxRecipient.current === recipientId) maxRecipient.current = null;
     setSendRecipients((current) => (
       current.length > 1
         ? current.filter((recipient) => recipient.id !== recipientId)
@@ -2870,6 +2908,19 @@ function WalletApp({ theme, onSelectTheme }: {
         0,
         cryptoForWallet(activeWallet),
       )).address;
+      const refreshIfRepriced = () => feeReviewChanged(preview.feeQuote, fees.resolve, async (quote) => {
+        const snapshot = networkRef.current.snapshot;
+        if (!snapshot) throw new FeePolicyError('unavailable');
+        const updated = await prepareUnsignedTransparentMultiSendReview({
+          mnemonic: activeWallet.mnemonic, snapshot, outputs: preview.recipients,
+          changeAddress, crypto: cryptoForWallet(activeWallet),
+        }, quote, preview.maxIndex);
+        if (!walletNetworkController.isCurrent(session)) return;
+        showMaximumFromReview(updated);
+        setPreparedTx(updated);
+        setFinancialReviewChanged(true);
+      });
+      if (await refreshIfRepriced() || !walletNetworkController.isCurrent(session)) return;
       let lifecycle: Awaited<ReturnType<typeof reserveTransactionWithoutAddress>>;
       if (preview.changeUsed) {
         const requirements = await loadHdAddressRequirements(activeWallet.walletId);
@@ -2911,17 +2962,18 @@ function WalletApp({ theme, onSelectTheme }: {
       if (!walletNetworkController.isCurrent(session)) return;
       const rebuildSnapshot = networkRef.current.snapshot;
       if (!rebuildSnapshot) throw new Error('Wallet snapshot unavailable before reconstruction.');
-      const rebuilt = await prepareUnsignedTransparentMultiSend({
+      const rebuilt = await prepareUnsignedTransparentMultiSendReview({
         mnemonic: activeWallet.mnemonic,
         snapshot: rebuildSnapshot,
         outputs: preview.recipients,
         changeAddress,
         crypto: cryptoForWallet(activeWallet),
-      });
+      }, preview.feeQuote, preview.maxIndex);
       try {
         assertTransparentSendPlanMatches(preview, rebuilt);
       } catch (caught) {
         if (!isTransparentSendReviewChanged(caught)) throw caught;
+        showMaximumFromReview(rebuilt);
         setPreparedTx(rebuilt);
         setPreparedConsolidation(null);
         setFinancialReviewChanged(true);
@@ -2933,6 +2985,7 @@ function WalletApp({ theme, onSelectTheme }: {
       ) {
         throw new Error('Reserved internal address is missing from the transaction.');
       }
+      if (await refreshIfRepriced() || !walletNetworkController.isCurrent(session)) return;
       const signingSnapshot = networkRef.current.snapshot;
       if (!signingSnapshot) throw new Error('Wallet snapshot unavailable before signing.');
       assertUnsignedTransparentInputsAvailable(rebuilt, signingSnapshot);
@@ -3004,7 +3057,9 @@ function WalletApp({ theme, onSelectTheme }: {
         setError(t('errors.walletSyncing'));
         return;
       }
+      const session = feeContext();
       try {
+        const quote = await fees.resolve();
         const previewAddress = await deriveHdAddress(
           wallet.mnemonic,
           'taproot',
@@ -3012,20 +3067,21 @@ function WalletApp({ theme, onSelectTheme }: {
           0,
           cryptoForWallet(wallet),
         );
-        const plan = await prepareUnsignedTransparentConsolidation({
+        const plan = await prepareUnsignedTransparentConsolidationReview({
           mnemonic: wallet.mnemonic,
           snapshot: network.snapshot,
           toAddresses: [previewAddress.address],
           crypto: cryptoForWallet(wallet),
-        });
+        }, quote);
+        if (!session?.isCurrent()) return;
         setPreparedTx(null);
         setPreparedConsolidation(plan);
         setFinancialReviewChanged(false);
         setWalletTab('send');
       } catch (caught) {
-        reportUnexpectedTransparentSendFailure('transparent consolidation prepare', caught);
+        if (session && !session.isCurrent()) return;
         setPreparedConsolidation(null);
-        setError(consolidationT('unavailable'));
+        setError(translatedTransparentSendError(caught, t, consolidationT('unavailable'), 'transparent consolidation prepare'));
       }
     });
   };
@@ -3067,6 +3123,18 @@ function WalletApp({ theme, onSelectTheme }: {
           setError(t('errors.walletSyncing'));
           return;
         }
+        const refreshIfRepriced = () => feeReviewChanged(preparedConsolidation.feeQuote, fees.resolve, async (quote) => {
+          const snapshot = networkRef.current.snapshot;
+          if (!snapshot) throw new FeePolicyError('unavailable');
+          const dest = await deriveHdAddress(activeWallet.mnemonic, 'taproot', 'internal', 0, cryptoForWallet(activeWallet));
+          const updated = await prepareUnsignedTransparentConsolidationReview({
+            mnemonic: activeWallet.mnemonic, snapshot, toAddresses: [dest.address], crypto: cryptoForWallet(activeWallet),
+          }, quote);
+          if (!walletNetworkController.isCurrent(session)) return;
+          setPreparedConsolidation(updated);
+          setFinancialReviewChanged(true);
+        });
+        if (await refreshIfRepriced() || !walletNetworkController.isCurrent(session)) return;
         const requirements = await loadHdAddressRequirements(activeWallet.walletId);
         const highestIssuedIndex = requirements.find((requirement) => (
           requirement.accountKey === 'taproot' && requirement.branch === 'internal'
@@ -3110,12 +3178,12 @@ function WalletApp({ theme, onSelectTheme }: {
         if (!walletNetworkController.isCurrent(session)) return;
         const rebuildSnapshot = networkRef.current.snapshot;
         if (!rebuildSnapshot) throw new Error('Wallet snapshot unavailable before reconstruction.');
-        const rebuilt = await prepareUnsignedTransparentConsolidation({
+        const rebuilt = await prepareUnsignedTransparentConsolidationReview({
           mnemonic: activeWallet.mnemonic,
           snapshot: rebuildSnapshot,
           toAddresses: destinations,
           crypto: cryptoForWallet(activeWallet),
-        });
+        }, preparedConsolidation.feeQuote);
         try {
           assertTransparentConsolidationPlanMatches(preparedConsolidation, rebuilt);
         } catch (caught) {
@@ -3135,6 +3203,7 @@ function WalletApp({ theme, onSelectTheme }: {
             throw new Error('Consolidation output does not use its reserved Taproot address.');
           }
         });
+        if (await refreshIfRepriced() || !walletNetworkController.isCurrent(session)) return;
         setPreparedConsolidation(null);
         setPreparedTx(null);
         const sequence = rebuilt.transactions.map((transaction, index) => ({
@@ -3148,6 +3217,7 @@ function WalletApp({ theme, onSelectTheme }: {
         await processPersistentTransactionSequence({
           items: sequence,
           sign: async ({ transaction: unsigned }) => {
+            if (!walletNetworkController.isCurrent(session)) throw new FeePolicyError('unavailable');
             const signingSnapshot = networkRef.current.snapshot;
             if (!signingSnapshot) throw new Error('Wallet snapshot unavailable before signing.');
             assertUnsignedTransparentInputsAvailable(unsigned, signingSnapshot);
@@ -3795,6 +3865,7 @@ function WalletApp({ theme, onSelectTheme }: {
     if (walletTab === 'send') {
       return (
         <SendTab
+          feeControls={feeControls}
           t={t}
           language={language}
           network={network}
@@ -3885,6 +3956,7 @@ function WalletApp({ theme, onSelectTheme }: {
             onSelectTheme,
           }}
           networkSettings={{
+            feeControls,
             network,
             pendingAction,
             electrumServerPreference,

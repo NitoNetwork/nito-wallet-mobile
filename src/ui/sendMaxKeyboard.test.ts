@@ -30,6 +30,7 @@ it('dismisses the keyboard on the first Maximum tap, before filling the requeste
     network: { status: 'connected', error: '', serverUrl: '', height: 10, fullHistoryEnabled: false,
       snapshot: { confirmedSats: 0, unconfirmedSats: 0, balanceSats: 0, spendableSats: 0,
         utxos: [], history: [], addresses: [], usedAddresses: [], spendableAddresses: [], gapLimit: 20, scannedAt: '' } },
+    feeControls: { choice: { mode: 'auto' }, state: { kind: 'ready', quote: { mode: 'auto', rate: 3n } }, select: unused, refresh: unused },
     recipients: [{ id: 8, address: 'first', amount: '1' }, { id: 9, address: 'second', amount: '' }],
     recipientErrors: {}, sendEstimate: null, sendEstimatePending: false, preparedTx: null,
     preparedConsolidation: null, financialReviewChanged: false, onChangeRecipient: unused,

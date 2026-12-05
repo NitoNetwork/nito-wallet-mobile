@@ -1,6 +1,17 @@
 import type { TranslationSet } from '../i18n';
 
 export const ja: TranslationSet = {
+  'fees.title': "ネットワーク手数料",
+  'fees.auto': "自動",
+  'fees.manual': "手動設定",
+  'fees.rateLabel': "料率（nitoshis/vB）",
+  'fees.hint': "低い料率では承認が遅れることがあります。ウォレットをロックすると自動に戻ります。",
+  'fees.rate': "{mode}：{rate} nitoshis/vB",
+  'fees.loading': "ネットワーク手数料を取得中…",
+  'fees.unavailable': "手数料を見積もれません。再試行するか、手動で料率を入力してください。",
+  'fees.invalidManual': "1～10,000 の整数を nitoshis/vB 単位で入力してください。",
+  'fees.belowRelay': "この料率はサーバーの最低中継手数料を下回っています。",
+  'fees.excessive': "安全上限を超えています（10,000 nitoshis/vB または合計 0.1 NITO）。",
   'rbf.cancellation': "キャンセル",
   'rbf.cancelAccepted': "キャンセル取引を送信しました。メモリプールへの追加を待っています。",
   'rbf.cancelMempool': "キャンセル取引はメモリプール内にあり、承認待ちです。",

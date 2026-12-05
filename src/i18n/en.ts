@@ -3,6 +3,17 @@
  * key that does not exist here does not exist at all.
  */
 export const en = {
+  'fees.title': "Network fees",
+  'fees.auto': "Automatic",
+  'fees.manual': "Manual rate",
+  'fees.rateLabel': "Rate in nitoshis/vB",
+  'fees.hint': "A low rate can delay confirmation. Manual mode ends when the wallet locks.",
+  'fees.rate': "{mode}: {rate} nitoshis/vB",
+  'fees.loading': "Checking the network fee…",
+  'fees.unavailable': "No network fee estimate is available. Retry or enter a manual rate.",
+  'fees.invalidManual': "Enter a whole number from 1 to 10,000 nitoshis/vB.",
+  'fees.belowRelay': "This rate is below the server’s minimum relay fee.",
+  'fees.excessive': "Fee exceeds the wallet’s safety limit: 10,000 nitoshis/vB or 0.1 NITO in total.",
   'rbf.cancellation': "Cancellation",
   'rbf.cancelAccepted': "Cancellation submitted. Waiting for it to appear in the mempool.",
   'rbf.cancelMempool': "Cancellation in the mempool, awaiting confirmation.",

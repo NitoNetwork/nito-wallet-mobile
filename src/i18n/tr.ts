@@ -1,6 +1,17 @@
 import type { TranslationSet } from '../i18n';
 
 export const tr: TranslationSet = {
+  'fees.title': "Ağ ücretleri",
+  'fees.auto': "Otomatik",
+  'fees.manual': "Elle belirle",
+  'fees.rateLabel': "Ücret oranı (nitoshis/vB)",
+  'fees.hint': "Düşük bir oran onayı geciktirebilir. Cüzdan kilitlendiğinde elle ayarlanan oran sıfırlanır.",
+  'fees.rate': "{mode} ({rate} nitoshis/vB)",
+  'fees.loading': "Ağ ücreti sorgulanıyor…",
+  'fees.unavailable': "Ağ ücret tahmini alınamadı. Yeniden deneyin veya oranı elle girin.",
+  'fees.invalidManual': "1 ile 10.000 nitoshis/vB arasında bir tam sayı girin.",
+  'fees.belowRelay': "Bu oran sunucunun asgari iletim ücretinin altında.",
+  'fees.excessive': "Ücret güvenlik sınırını aşıyor: 10.000 nitoshis/vB veya toplam 0,1 NITO.",
   'rbf.cancellation': "İptal",
   'rbf.cancelAccepted': "İptal iletildi. Mempool içine alınması bekleniyor.",
   'rbf.cancelMempool': "İptal mempool içinde, onay bekleniyor.",

@@ -1,3 +1,5 @@
+import { FeeControls, describeFee, type FeeControlsModel } from './FeeControls';
+import type { ReviewedSend, ReviewedConsolidation } from '../wallet/reviewedFees';
 import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -28,7 +30,6 @@ import {
 import { satoshisToNito } from '../wallet/transparentScan';
 import type {
   UnsignedTransparentConsolidation,
-  UnsignedTransparentSend,
 } from '../wallet/transparentSend';
 import { ActionButton } from './components';
 import {
@@ -341,7 +342,7 @@ export function ReceiveTab({
 }
 
 export function SendTab({
-  t,
+  t, feeControls,
   language,
   network,
   actionLocked,
@@ -374,8 +375,9 @@ export function SendTab({
   recipientErrors: SendRecipientFieldErrors;
   sendEstimate: { feeSats: number; totalSats: bigint; fitsAvailable: boolean } | null;
   sendEstimatePending: boolean;
-  preparedTx: UnsignedTransparentSend | null;
-  preparedConsolidation: UnsignedTransparentConsolidation | null;
+  feeControls: FeeControlsModel;
+  preparedTx: ReviewedSend | null;
+  preparedConsolidation: ReviewedConsolidation | null;
   financialReviewChanged: boolean;
   onChangeRecipient: (recipientId: number, field: 'address' | 'amount', value: string) => void;
   onAddRecipient: () => void;
@@ -401,7 +403,7 @@ export function SendTab({
       <Text style={styles.body}>{t('send.body')}</Text>
       <View style={styles.recipientList}>
         {recipients.map((recipient, index) => {
-          const maxDisabled = actionLocked
+          const maxDisabled = actionLocked || feeControls.state.kind === 'error'
             || !network.snapshot
             || network.status === 'syncing'
             || !recipient.address.trim()
@@ -427,6 +429,7 @@ export function SendTab({
               </View>
               <View style={styles.destinationRow}>
                 <TextInput
+                  editable={!actionLocked}
                   value={recipient.address}
                   onChangeText={(value) => onChangeRecipient(recipient.id, 'address', value)}
                   placeholder={t('send.destination')}
@@ -450,6 +453,7 @@ export function SendTab({
               ) : null}
               <View style={styles.amountRow}>
                 <TextInput
+                  editable={!actionLocked}
                   value={recipient.amount}
                   onChangeText={(value) => onChangeRecipient(recipient.id, 'amount', value)}
                   placeholder={t('send.amount')}
@@ -491,6 +495,7 @@ export function SendTab({
           <Text style={styles.helper}>{t('send.maxRecipients')}</Text>
         ) : null}
       </View>
+      <FeeControls t={t} model={feeControls} disabled={actionLocked} />
       {duplicateAddresses.length > 0 ? (
         <Text style={styles.settingsWarning}>{t('send.duplicateRecipientWarning')}</Text>
       ) : null}
@@ -501,6 +506,7 @@ export function SendTab({
           actionLocked
           || !network.snapshot
           || network.status === 'syncing'
+          || feeControls.state.kind === 'error'
           || !recipientsComplete
           || sendEstimatePending
           || sendEstimate?.fitsAvailable === false
@@ -530,6 +536,7 @@ export function SendTab({
             </View>
           ))}
           <Text style={styles.previewAddress}>{t('send.fee', { amount: satoshisToNito(preparedTx.feeSats, language) })}</Text>
+          <Text style={styles.helper}>{describeFee(t, preparedTx.feeQuote)}</Text>
           <Text style={styles.helper}>{t('send.inputsOutputs', { inputs: preparedTx.inputCount, outputs: preparedTx.outputCount })}</Text>
           {financialReviewChanged ? (
             <Text accessibilityLiveRegion="polite" style={styles.settingsWarning}>
@@ -547,6 +554,7 @@ export function SendTab({
       {preparedConsolidation ? (
         <View style={styles.txBox} onLayout={onPreparedReviewLayout}>
           <Text style={styles.label}>{consolidationT('review')}</Text>
+          <Text style={styles.helper}>{describeFee(t, preparedConsolidation.feeQuote)}</Text>
           <Text style={styles.previewAddress}>
             {`${consolidationT('transactions')}: ${preparedConsolidation.transactions.length}`}
           </Text>

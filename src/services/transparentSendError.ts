@@ -1,3 +1,4 @@
+import { FeePolicyError } from '../wallet/feePolicy';
 import type { TranslationKey, Translator } from '../i18n';
 import {
   TransparentSendError,
@@ -29,6 +30,7 @@ export const reportUnexpectedTransparentSendFailure = (
   operation: string,
   caught: unknown,
 ): void => {
+  if (caught instanceof FeePolicyError) return;
   if (caught instanceof TransparentSendError) {
     if (caught.detail !== undefined) {
       reportNonFinancialFailure(operation, caught.detail);
@@ -44,6 +46,7 @@ export const translatedTransparentSendError = (
   fallback: string,
   operation: string,
 ): string => {
+  if (caught instanceof FeePolicyError) return t(`fees.${caught.issue}`);
   if (caught instanceof TransparentSendError) {
     reportUnexpectedTransparentSendFailure(operation, caught);
     return t(TRANSPARENT_SEND_ERROR_KEYS[caught.code]);
