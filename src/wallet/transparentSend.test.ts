@@ -356,6 +356,72 @@ describe('transparent send builder', () => {
     expect(tx.changeUsed).toBe(false);
   });
 
+  it('finds the exact four-output maximum with at most two coin-selection rounds', async () => {
+    const snapshot = await makeSnapshot();
+    const taproot = await deriveHdAddress(mnemonic, 'taproot', 'external', 0, crypto);
+    const nested = await deriveHdAddress(mnemonic, 'nested', 'external', 0, crypto);
+    snapshot.addresses = [taproot, nested].map((owner) => ({ ...snapshot.addresses[0]!, ...owner }));
+    snapshot.utxos = Array.from({ length: 11 }, (_, i) => ({
+      ...snapshot.utxos[0]!, txid: (i + 1).toString(16).padStart(64, '0'),
+      address: i < 8 ? taproot.address : nested.address, valueSats: 10_000_000_000,
+    }));
+    snapshot.spendableSats = 110_000_000_000;
+    snapshot.utxos.push({ ...snapshot.utxos[0]!, vout: 1, valueSats: 30_000_000_000, isCoinbase: true, confirmations: 1 });
+    const fixed = 15_000_000_000n;
+    const outputs = [fixed, 0n, fixed, fixed].map((amountSats) => ({ address: taproot.address, amountSats }));
+    const common = { mnemonic, snapshot, outputs, crypto, changeAddress: taproot.address };
+    const select = vi.mocked(btc.selectUTXO);
+    select.mockClear();
+    const quote = await calculateMaxTransparentSendAmount({ ...common, targetIndex: 1 });
+    expect(quote).toEqual({ amountSats: 64_999_998_168n, feeSats: 1832, inputCount: 11, outputCount: 4, changeUsed: false });
+    expect(select.mock.calls.filter(([, , strategy]) => strategy === 'accumBiggest').length).toBeLessThanOrEqual(2);
+    expect(select.mock.calls.length).toBeLessThanOrEqual(5);
+    expect(select.mock.calls.some(([, , strategy, options]) => strategy === 'all' && options.createTx === false)).toBe(true);
+    expect(outputs[1]!.amountSats).toBe(0n);
+    const build = (amount: bigint) => prepareUnsignedTransparentMultiSend({ ...common,
+      outputs: outputs.map((out, i) => i === 1 ? { ...out, amountSats: amount } : out),
+    });
+    const plan = await build(quote.amountSats);
+    expect(plan.feeSats).toBe(quote.feeSats);
+    expect(plan.recipients.map((out) => out.amountSats)).toEqual([fixed, quote.amountSats, fixed, fixed]);
+    await expect(build(quote.amountSats + 1n)).rejects.toMatchObject({ code: 'insufficient-funds' });
+  });
+
+  it('does not sacrifice the maximum to spend an uneconomic input', async () => {
+    const snapshot = await makeSnapshot();
+    const args = { mnemonic, snapshot, toAddress: snapshot.addresses[0]!.address, feePerVbyte: 25n, crypto };
+    const expected = await calculateMaxTransparentSendAmount(args);
+    snapshot.utxos.push({ ...snapshot.utxos[0]!, vout: 1, valueSats: 1 });
+    expect(await calculateMaxTransparentSendAmount(args)).toEqual(expected);
+    await expect(prepareUnsignedTransparentMultiSend({ ...args,
+      outputs: [{ address: args.toAddress, amountSats: expected.amountSats + 1n }],
+    })).rejects.toMatchObject({ code: 'insufficient-funds' });
+  });
+
+  it('accepts exactly dust after fees, but not one unit below', async () => {
+    const snapshot = await makeSnapshot();
+    const args = { mnemonic, snapshot, toAddress: snapshot.addresses[0]!.address, crypto };
+    const { feeSats } = await calculateMaxTransparentSendAmount(args);
+    snapshot.utxos[0]!.valueSats = Number(DUST_LIMIT_SATS) + feeSats;
+    expect((await calculateMaxTransparentSendAmount(args)).amountSats).toBe(DUST_LIMIT_SATS);
+    snapshot.utxos[0]!.valueSats--;
+    await expect(calculateMaxTransparentSendAmount(args)).rejects.toMatchObject({ code: 'insufficient-funds' });
+  });
+
+  it('caps the sum of recipients at MAX_MONEY even when the snapshot could fund more', async () => {
+    const snapshot = await makeSnapshot();
+    snapshot.utxos = Array.from({ length: 16 }, (_, i) => ({
+      ...snapshot.utxos[0]!, txid: (i + 1).toString(16).padStart(64, '0'), valueSats: 8_500_000_000_000_000,
+    }));
+    const address = snapshot.addresses[0]!.address;
+    const fixed = 100_000n;
+    const quote = await calculateMaxTransparentSendAmount({ mnemonic, snapshot, crypto, targetIndex: 0,
+      outputs: [{ address, amountSats: 0n }, { address, amountSats: fixed }],
+    });
+    expect(quote.amountSats + fixed).toBe(MAX_MONEY_SATS);
+    expect(quote.changeUsed).toBe(true);
+  });
+
   it('charges for N recipient outputs and N plus one outputs when change remains', async () => {
     const snapshot = await makeSnapshot();
     const secondRecipient = await deriveP2wpkhAddress(mnemonic, 'external', 1, crypto);

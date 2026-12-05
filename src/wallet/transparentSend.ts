@@ -367,7 +367,11 @@ const selectSpend = ({
     group.push(index);
     groups.set(item.signer.scriptType, group);
   });
-  for (const group of groups.values()) {
+  const paymentTotal = recipients.reduce((total, output) => total + output.amount, 0n);
+  for (const [scriptType, group] of groups) {
+    // A witness input cannot fund outputs worth more than its witnessUtxo.
+    // Legacy values come from the parent transaction, not the snapshot.
+    if (scriptType !== 'p2pkh' && group.every((i) => BigInt(spendable[i]!.valueSats) < paymentTotal)) continue;
     group.sort((a, b) => spendable[a]!.valueSats - spendable[b]!.valueSats);
     // Within a script family input weights are identical. Funding and creating
     // viable change are monotone in value, so two binary searches suffice.
@@ -459,10 +463,9 @@ const normalizeSendOutputs = (outputs: TransparentSendOutput[]) => {
   });
 };
 
-export const calculateMaxTransparentSendAmount = (
+export const calculateMaxTransparentSendAmount = async (
   args: CalculateMaxTransparentSendAmountArgs,
 ): Promise<MaxTransparentSendAmount> => {
-  return (async () => {
   const {
     mnemonic,
     snapshot,
@@ -493,28 +496,58 @@ export const calculateMaxTransparentSendAmount = (
   const availableForTarget = totalSats - fixedTotalSats;
   const policyForTarget = MAX_MONEY_SATS - fixedTotalSats;
   let high = availableForTarget < policyForTarget ? availableForTarget : policyForTarget;
-  let best: MaxTransparentSendAmount | null = null;
+  if (high < low) throw new TransparentSendError('insufficient-funds');
 
-  while (low <= high) {
-    const amountSats = (low + high) / 2n;
+  const outputsAt = (amountSats: bigint) => candidateOutputs.map((output, index) => ({
+    address: output.address,
+    amount: index === targetIndex ? amountSats : output.amountSats,
+  }));
+  const quoteAt = (amountSats: bigint): MaxTransparentSendAmount | null => {
     const selected = selectSpend({
       spendable,
-      outputs: candidateOutputs.map((output, index) => ({
-        address: output.address,
-        amount: index === targetIndex ? amountSats : output.amountSats,
-      })),
+      outputs: outputsAt(amountSats),
       feePerVbyte,
       changeAddress: resolvedChangeAddress,
     });
+    if (!selected?.tx) return null;
+    return {
+      amountSats,
+      feeSats: Number(selected.tx.fee || selected.fee),
+      inputCount: selected.inputs.length,
+      outputCount: selected.outputs.length,
+      changeUsed: selected.change,
+    };
+  };
 
-    if (selected?.tx) {
-      best = {
-        amountSats,
-        feeSats: Number(selected.tx.fee || selected.fee),
-        inputCount: selected.inputs.length,
-        outputCount: selected.outputs.length,
-        changeUsed: selected.change,
-      };
+  // Price a sweep using the actual input and recipient scripts. This weight-only
+  // probe is not a spend plan: the normal builder decides what is spendable.
+  const probe = selectAllSpend({
+    spendable, outputs: outputsAt(high), changeAddress: resolvedChangeAddress, feePerVbyte, createTx: false,
+  });
+  let best: MaxTransparentSendAmount | null = null;
+  if (probe && probe.inputs.length === spendable.length) {
+    const sweepAmount = availableForTarget - feePerVbyte * BigInt(Math.ceil(probe.weight / 4));
+    const guess = probe.change || sweepAmount > high ? high : sweepAmount;
+    if (guess >= low) {
+      const quote = quoteAt(guess);
+      if (quote) {
+        if (guess === high) return quote;
+        const next = quoteAt(guess + 1n);
+        if (!next) return quote;
+        // Omitting uneconomic inputs can pay more than sweeping every input.
+        best = next;
+        low = next.amountSats + 1n;
+      } else {
+        high = guess - 1n;
+      }
+    }
+  }
+
+  while (low <= high) {
+    const amountSats = (low + high) / 2n;
+    const quote = quoteAt(amountSats);
+    if (quote) {
+      best = quote;
       low = amountSats + 1n;
     } else {
       high = amountSats - 1n;
@@ -526,7 +559,6 @@ export const calculateMaxTransparentSendAmount = (
   }
 
   return best;
-  })();
 };
 
 export const estimateTransparentMultiSend = async ({
