@@ -7,6 +7,7 @@ import type { TransactionLifecycleRecord } from '../services/transactionLifecycl
 import type { ScannedAddress, TransparentWalletSnapshot } from './transparentScan';
 import { isCoinbaseTransactionHex, isTransparentUtxoSpendable } from './coinbaseMaturity';
 import { deriveHdAddress } from './hdAddress';
+import { electrumFeeRate, MAX_FEE_RATE } from './feePolicy';
 import {
   DUST_LIMIT_SATS, NITO_SIGNER_NETWORK, RBF_SEQUENCE, prepareSpendableInputs,
   type UnsignedTransparentTx,
@@ -134,16 +135,10 @@ export const loadRbfOriginal = async ({ reader, lifecycle, snapshot, height, res
 };
 
 /** Electrum estimatefee is NITO/kB. A missing estimate is an explicit refusal. */
-const MAX_RBF_FEE_PER_VBYTE = 10_000n;
+const MAX_RBF_FEE_PER_VBYTE = MAX_FEE_RATE;
 export const rbfNetworkFeeRate = (estimate: unknown): bigint => {
-  if (typeof estimate !== 'number' || !Number.isFinite(estimate) || estimate <= 0) throw new RbfError('feeUnavailable');
-  const [mantissa, exponent = '0'] = estimate.toString().toLowerCase().split('e');
-  const [whole, fraction = ''] = mantissa!.split('.');
-  const digits = BigInt(`${whole}${fraction}`);
-  const power = 5 + Number(exponent) - fraction.length;
-  const divisor = power < 0 ? 10n ** BigInt(-power) : 1n;
-  const satsPerVbyte = power >= 0 ? digits * 10n ** BigInt(power) : (digits + divisor - 1n) / divisor;
-  if (!validMoney(satsPerVbyte) || satsPerVbyte <= 0n) throw new RbfError('feeUnavailable');
+  const satsPerVbyte = electrumFeeRate(estimate);
+  if (satsPerVbyte === null || !validMoney(satsPerVbyte) || satsPerVbyte <= 0n) throw new RbfError('feeUnavailable');
   const rate = (satsPerVbyte * 120n + 99n) / 100n;
   if (rate > MAX_RBF_FEE_PER_VBYTE) throw new RbfError('feeUnavailable');
   return rate;

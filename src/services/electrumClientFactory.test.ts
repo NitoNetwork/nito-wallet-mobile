@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   createElectrumClient,
+  createFeeQuoteBook,
   getElectrumServerPreference,
   loadElectrumServerPreference,
   parseCustomElectrumServerUrl,
@@ -80,6 +81,20 @@ describe('Electrum client factory', () => {
     await restoreOfficialElectrumServers();
     expect(getElectrumServerPreference().mode).toBe('official');
     expect(createElectrumClient().currentServerUrl).toContain('electrum1.nito.network');
+  });
+
+  it('never sends fee queries to another server when a custom server is selected', async () => {
+    secureStore.getItemAsync.mockResolvedValueOnce('wss://private.example.org:50005');
+    await loadElectrumServerPreference();
+    const client = createElectrumClient();
+    const socket = vi.fn();
+    vi.stubGlobal('WebSocket', socket);
+    const request = vi.spyOn(client, 'request').mockResolvedValue(-1);
+    const book = createFeeQuoteBook(client, () => true);
+    await expect(book.quote({ mode: 'auto' })).rejects.toMatchObject({ issue: 'unavailable' });
+    await expect(book.quote({ mode: 'manual', input: '5' })).resolves.toEqual({ mode: 'manual', rate: 5n });
+    expect(socket).not.toHaveBeenCalled();
+    expect(request.mock.calls).toEqual([['blockchain.relayfee', []], ['blockchain.estimatefee', [6]]]);
   });
 
   it('performs server.version before persisting and invalidates before activation', async () => {

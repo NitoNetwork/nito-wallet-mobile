@@ -523,6 +523,10 @@ export class NitoElectrumClient {
   private reconnectEnabled = false;
   private hasConnectedBefore = false;
   private blockHeaderFingerprint = '';
+  private tipRevision = 0;
+
+  /** Changes on reconnect and on a new tip, including a same-height reorganisation. */
+  get chainRevision() { return this.tipRevision; }
 
   connected = false;
   blockHeight = 0;
@@ -627,6 +631,7 @@ export class NitoElectrumClient {
         );
         this.blockHeight = header.height;
         this.blockHeaderFingerprint = header.hex ?? '';
+        this.tipRevision++;
         await this.restoreScripthashSubscriptions();
         const reconnected = this.hasConnectedBefore;
         this.hasConnectedBefore = true;
@@ -1126,6 +1131,7 @@ export class NitoElectrumClient {
           && nextFingerprint !== previousFingerprint
         )
       ) {
+        this.tipRevision++;
         this.blockHeightListeners.forEach((listener) => listener(nextHeight, previousHeight));
       }
       return;

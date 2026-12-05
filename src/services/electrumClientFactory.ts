@@ -6,6 +6,8 @@ import {
   type ElectrumServer,
 } from '../network/electrum';
 import { reportNonFinancialFailure } from './diagnostics';
+import { estimateNetworkRate, FeeQuoteBook } from './feeQuotes';
+import { FeePolicyError } from '../wallet/feePolicy';
 
 const ELECTRUM_SERVER_PREFERENCE_KEY = 'nito.wallet.electrum-server.v1';
 
@@ -210,6 +212,24 @@ const verifyCustomElectrumServer = async (server: ElectrumServer): Promise<void>
     client.disconnect();
   }
 };
+
+export function createFeeQuoteBook(primary: NitoElectrumClient, isCurrent: () => boolean) {
+  const preference = activePreference;
+  return new FeeQuoteBook(primary, preference.mode !== 'official' ? undefined : async () => {
+    const allowed = () => isCurrent() && activePreference === preference;
+    if (!allowed()) throw new FeePolicyError('unavailable');
+    const primaryUrl = primary.currentServerUrl;
+    const alternate = NITO_ELECTRUM_SERVERS.find((server) => formatElectrumServerUrl(server) !== primaryUrl);
+    if (!alternate) throw new FeePolicyError('unavailable');
+    // Isolate this read-only quote from wallet subscriptions. No addresses are sent.
+    const client = instantiateElectrumClient([alternate]);
+    try {
+      await client.connect();
+      if (!allowed()) throw new FeePolicyError('unavailable');
+      return await estimateNetworkRate(client);
+    } finally { client.disconnect(); }
+  });
+}
 
 export const saveCustomElectrumServerPreference = async (
   input: string,
