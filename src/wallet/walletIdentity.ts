@@ -7,6 +7,7 @@ import {
 import {
   DEFAULT_RECEIVE_ACCOUNT_KEY,
   deriveHdAddress,
+  verifyDerivedAddress,
   type HdAccountKey,
 } from './hdAddress';
 
@@ -54,7 +55,8 @@ export const restoreLegacyCompatibleWallet = (
       walletCrypto,
     ),
   ]).then(([identities, receive]) => {
-    if (identities[0]?.address !== stored.address) {
+    const identity = verifyDerivedAddress(identities, { path: stored.derivationPath, scriptType: 'p2wpkh' });
+    if (identity.address !== stored.address) {
       throw new Error('Stored wallet identity does not match the recovery material.');
     }
     return {
@@ -84,13 +86,11 @@ export const deriveLegacyCompatibleWallet = async (
 ): Promise<Wallet> => {
   const normalizedPassphrase = normalizeBip39Passphrase(bip39Passphrase);
   const walletCrypto = bindBip39Passphrase(crypto, normalizedPassphrase);
-  const [derived] = await walletCrypto.deriveAddresses(mnemonic, [{
+  const request = {
     path: LEGACY_WALLET_ID_DERIVATION_PATH,
-    scriptType: 'p2wpkh',
-  }]);
-  if (!derived) {
-    throw new Error('Unable to derive the stable wallet identity.');
-  }
+    scriptType: 'p2wpkh' as const,
+  };
+  const derived = verifyDerivedAddress(await walletCrypto.deriveAddresses(mnemonic, [request]), request);
 
   return restoreLegacyCompatibleWallet({
     mnemonic,

@@ -411,7 +411,7 @@ export const NITO_ELECTRUM_SERVERS: ElectrumServer[] = [
   { host: 'electrum1.nitopool.online', port: 50005, protocol: 'wss', priority: 2 },
 ];
 
-const NITO_ADDRESS_NETWORK = {
+export const NITO_ADDRESS_NETWORK = {
   bech32: 'nito',
   pubKeyHash: 0x00,
   scriptHash: 0x05,

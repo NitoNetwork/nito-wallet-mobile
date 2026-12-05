@@ -1,7 +1,13 @@
+import * as btc from '@scure/btc-signer';
+import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
+
 import type {
+  NativeAddressRequest,
+  NativeDerivedAddress,
   NitoWalletCryptoApi,
   TransparentScriptType,
 } from '../native/nitoWalletCryptoContract';
+import { NITO_ADDRESS_NETWORK, scriptPubKeyForNitoAddress } from '../network/electrum';
 
 export type HdBranch = 'external' | 'internal';
 export type HdAccountKey = 'legacy' | 'nested' | 'bech32' | 'taproot';
@@ -61,6 +67,36 @@ export const deriveHdPath = (
   return `${hdAccountTemplate(accountKey).accountPath}/${branch === 'external' ? 0 : 1}/${index}`;
 };
 
+export const verifyDerivedAddress = (
+  results: readonly NativeDerivedAddress[],
+  { path, scriptType }: NativeAddressRequest,
+): NativeDerivedAddress => {
+  const [derived] = results;
+  const inconsistent = () => new Error('HD address derivation returned an inconsistent result.');
+  if (
+    results.length !== 1 || !derived || derived.path !== path || derived.scriptType !== scriptType
+    || !/^(02|03)[0-9a-f]{64}$/iu.test(derived.publicKeyHex)
+  ) throw inconsistent();
+
+  try {
+    const key = hexToBytes(derived.publicKeyHex);
+    const network = NITO_ADDRESS_NETWORK;
+    const payment = scriptType === 'p2pkh' ? btc.p2pkh(key, network)
+      : scriptType === 'p2sh-p2wpkh' ? btc.p2sh(btc.p2wpkh(key, network), network)
+      : scriptType === 'p2wpkh' ? btc.p2wpkh(key, network)
+      : btc.p2tr(key.subarray(1), undefined, network);
+    const expectedScript = bytesToHex(payment.script);
+    if (
+      derived.address !== payment.address
+      || derived.scriptHex.toLowerCase() !== expectedScript
+      || bytesToHex(scriptPubKeyForNitoAddress(derived.address)) !== expectedScript
+    ) throw inconsistent();
+  } catch {
+    throw inconsistent();
+  }
+  return derived;
+};
+
 export const deriveHdAddress = async (
   mnemonic: string,
   accountKey: HdAccountKey,
@@ -70,18 +106,8 @@ export const deriveHdAddress = async (
 ): Promise<IssuedHdAddress> => {
   const template = hdAccountTemplate(accountKey);
   const path = deriveHdPath(accountKey, branch, index);
-  const [derived] = await crypto.deriveAddresses(mnemonic, [{
-    path,
-    scriptType: template.scriptType,
-  }]);
-  if (
-    !derived
-    || derived.path !== path
-    || derived.scriptType !== template.scriptType
-    || derived.address.trim() === ''
-  ) {
-    throw new Error('HD address derivation returned an inconsistent result.');
-  }
+  const request = { path, scriptType: template.scriptType };
+  const derived = verifyDerivedAddress(await crypto.deriveAddresses(mnemonic, [request]), request);
   return {
     accountKey,
     branch,

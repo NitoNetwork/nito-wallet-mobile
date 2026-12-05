@@ -15,6 +15,8 @@ describe('HD address policy', () => {
     { scriptType: 'p2wpkh' as const },
     { path: "m/86'/0'/0'/0/99" },
     { address: '' },
+    { publicKeyHex: '00' },
+    { scriptHex: '00' },
   ])('rejects a missing or inconsistent native address field: %j', async (override) => {
     const crypto = createNitoWalletCryptoTestDouble();
     const invalid = {
@@ -25,6 +27,33 @@ describe('HD address policy', () => {
     };
     // Deliberately malformed native JSON is outside the static TypeScript contract.
     await expect(deriveHdAddress(mnemonic, 'taproot', 'external', 0, invalid as typeof crypto))
+      .rejects.toThrow('HD address derivation returned an inconsistent result.');
+  });
+
+  it('rejects another valid address and script if they do not pay the derived key', async () => {
+    const crypto = createNitoWalletCryptoTestDouble();
+    const [other] = await crypto.deriveAddresses(mnemonic, [{ path: "m/86'/0'/0'/0/1", scriptType: 'p2tr' }]);
+    const inconsistent = {
+      ...crypto,
+      deriveAddresses: async (...args: Parameters<typeof crypto.deriveAddresses>) =>
+        (await crypto.deriveAddresses(...args)).map((derived) => ({
+          ...derived, address: other!.address, scriptHex: other!.scriptHex,
+        })),
+    };
+    await expect(deriveHdAddress(mnemonic, 'taproot', 'external', 0, inconsistent))
+      .rejects.toThrow('HD address derivation returned an inconsistent result.');
+  });
+
+  it('rejects unexpected extra results from a single-address request', async () => {
+    const crypto = createNitoWalletCryptoTestDouble();
+    const inconsistent = {
+      ...crypto,
+      deriveAddresses: async (...args: Parameters<typeof crypto.deriveAddresses>) => {
+        const addresses = await crypto.deriveAddresses(...args);
+        return [...addresses, ...addresses];
+      },
+    };
+    await expect(deriveHdAddress(mnemonic, 'taproot', 'external', 0, inconsistent))
       .rejects.toThrow('HD address derivation returned an inconsistent result.');
   });
 
