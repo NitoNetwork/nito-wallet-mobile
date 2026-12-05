@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Keyboard,
   StyleSheet,
   Text,
   TextInput,
@@ -459,7 +460,10 @@ export function SendTab({
                 />
                 <TouchableOpacity
                   disabled={maxDisabled}
-                  onPress={() => onFillMax(recipient.id)}
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    onFillMax(recipient.id);
+                  }}
                   style={[styles.maxButton, maxDisabled && styles.maxButtonDisabled]}
                 >
                   <Text style={styles.maxButtonText}>{t('actions.max')}</Text>
