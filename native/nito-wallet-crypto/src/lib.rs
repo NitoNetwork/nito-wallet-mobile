@@ -26,13 +26,13 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use bip39::{Language, Mnemonic};
 use bitcoin::{
-    Amount, PublicKey, ScriptBuf, TxOut, base58,
+    PublicKey, ScriptBuf, TxOut, base58,
     bech32::{Hrp, segwit},
     bip32::{DerivationPath, Xpriv},
     hashes::{Hash, hash160},
     key::TapTweak,
     psbt::Psbt,
-    secp256k1::{Keypair, Message, Secp256k1, SecretKey},
+    secp256k1::{All, Keypair, Message, Secp256k1, SecretKey, XOnlyPublicKey, schnorr},
     sighash::{EcdsaSighashType, Prevouts, SighashCache, TapSighashType},
 };
 use pbkdf2::pbkdf2_hmac;
@@ -506,7 +506,7 @@ fn signer_key_material(
     cache: &mut HashMap<String, SignerKeyMaterial>,
     root: &Xpriv,
     path: &str,
-    secp: &Secp256k1<bitcoin::secp256k1::All>,
+    secp: &Secp256k1<All>,
 ) -> Result<SignerKeyMaterial, CryptoError> {
     if let Some(material) = cache.get(path) {
         return Ok(material.clone());
@@ -526,7 +526,7 @@ fn validate_signer_inputs(
     psbt: &Psbt,
     root: &Xpriv,
     signers: &HashMap<(String, u32), SignerRequest>,
-    secp: &Secp256k1<bitcoin::secp256k1::All>,
+    secp: &Secp256k1<All>,
 ) -> Result<Vec<ValidatedSignerInput>, CryptoError> {
     let mut key_material_by_path = HashMap::new();
     psbt.unsigned_tx
@@ -546,6 +546,18 @@ fn validate_signer_inputs(
                 .inputs
                 .get(index)
                 .ok_or(CryptoError::MissingPrevout(index))?;
+
+            // This single-signer wallet must not pass through unchecked signatures.
+            if !psbt_input.partial_sigs.is_empty()
+                || psbt_input.tap_key_sig.is_some()
+                || !psbt_input.tap_script_sigs.is_empty()
+                || psbt_input.final_script_sig.is_some()
+                || psbt_input.final_script_witness.is_some()
+            {
+                return Err(CryptoError::InvalidPsbt(format!(
+                    "Expected an unsigned input at index {index}"
+                )));
+            }
 
             let (previous_output, expected_script, witness_program) = match signer.script_type {
                 ScriptType::P2pkh => {
@@ -621,7 +633,49 @@ enum PendingSignature {
     Taproot(usize, bitcoin::taproot::Signature),
 }
 
+impl PendingSignature {
+    fn verify(
+        &self,
+        secp: &Secp256k1<All>,
+        message: &Message,
+        prevout: &TxOut,
+    ) -> Result<(), CryptoError> {
+        match self {
+            Self::Ecdsa(_, key, sig) => secp.verify_ecdsa(message, &sig.signature, &key.inner),
+            Self::Taproot(_, sig) => {
+                // Verify against the tweaked output key committed by the validated
+                // BIP86 prevout, independently of the keypair used for signing.
+                let script = &prevout.script_pubkey;
+                if !script.is_p2tr() {
+                    return Err(CryptoError::InvalidPsbt("Expected a Taproot output".into()));
+                }
+                XOnlyPublicKey::from_slice(&script.as_bytes()[2..])
+                    .and_then(|key| secp.verify_schnorr(&sig.signature, message, &key))
+            }
+        }
+        .map_err(|_| CryptoError::Crypto("Signature self-verification failed".into()))
+    }
+}
+
+fn sign_schnorr_with_rng<E>(
+    secp: &Secp256k1<All>,
+    message: &Message,
+    keypair: &Keypair,
+    fill: impl FnOnce(&mut [u8]) -> Result<(), E>,
+) -> Result<schnorr::Signature, CryptoError> {
+    let mut aux_rand = Zeroizing::new([0_u8; 32]);
+    fill_random_with(aux_rand.as_mut(), fill)?;
+    Ok(secp.sign_schnorr_with_aux_rand(message, keypair, &aux_rand))
+}
+
 fn sign_psbt(request: &str) -> Result<Value, CryptoError> {
+    sign_psbt_with_rng(request, getrandom::fill)
+}
+
+fn sign_psbt_with_rng<E>(
+    request: &str,
+    mut fill: impl FnMut(&mut [u8]) -> Result<(), E>,
+) -> Result<Value, CryptoError> {
     let request: SignPsbtRequest = parse_json(request)?;
     let raw_psbt = BASE64
         .decode(&request.psbt_base64)
@@ -646,73 +700,65 @@ fn sign_psbt(request: &str) -> Result<Value, CryptoError> {
 
         for input in &validated_inputs {
             let index = input.index;
-            match input.script_type {
-                ScriptType::P2tr => {
-                    let sighash = cache
-                        .taproot_key_spend_signature_hash(
-                            index,
-                            &Prevouts::All(&prevouts),
-                            TapSighashType::Default,
-                        )
-                        .map_err(|error| CryptoError::Crypto(error.to_string()))?;
-                    let message = Message::from_digest(sighash.to_byte_array());
-                    let keypair = Keypair::from_secret_key(&secp, &input.secret_key)
-                        .tap_tweak(&secp, None)
-                        .to_keypair();
-                    let signature = secp.sign_schnorr_no_aux_rand(&message, &keypair);
-                    signatures.push(PendingSignature::Taproot(
+            let prevout = &prevouts[index];
+            let digest = match input.script_type {
+                ScriptType::P2tr => cache
+                    .taproot_key_spend_signature_hash(
                         index,
-                        bitcoin::taproot::Signature {
-                            signature,
-                            sighash_type: TapSighashType::Default,
-                        },
-                    ));
-                }
-                ScriptType::P2pkh => {
-                    let sighash = cache
-                        .legacy_signature_hash(
-                            index,
-                            &prevouts[index].script_pubkey,
-                            EcdsaSighashType::All.to_u32(),
-                        )
-                        .map_err(|error| CryptoError::Crypto(error.to_string()))?;
-                    let message = Message::from_digest(sighash.to_byte_array());
-                    let signature = secp.sign_ecdsa(&message, &input.secret_key);
-                    signatures.push(PendingSignature::Ecdsa(
+                        &Prevouts::All(&prevouts),
+                        TapSighashType::Default,
+                    )
+                    .map_err(|error| CryptoError::Crypto(error.to_string()))?
+                    .to_byte_array(),
+                ScriptType::P2pkh => cache
+                    .legacy_signature_hash(
                         index,
-                        input.public_key,
-                        bitcoin::ecdsa::Signature {
-                            signature,
-                            sighash_type: EcdsaSighashType::All,
-                        },
-                    ));
-                }
+                        &prevout.script_pubkey,
+                        EcdsaSighashType::All.to_u32(),
+                    )
+                    .map_err(|error| CryptoError::Crypto(error.to_string()))?
+                    .to_byte_array(),
                 ScriptType::P2shP2wpkh | ScriptType::P2wpkh => {
                     let witness_program = input.witness_program.as_ref().ok_or_else(|| {
                         CryptoError::InvalidPsbt(format!(
                             "Missing witness program for input {index}"
                         ))
                     })?;
-                    let sighash = cache
+                    cache
                         .p2wpkh_signature_hash(
                             index,
                             witness_program,
-                            Amount::from_sat(prevouts[index].value.to_sat()),
+                            prevout.value,
                             EcdsaSighashType::All,
                         )
-                        .map_err(|error| CryptoError::Crypto(error.to_string()))?;
-                    let message = Message::from_digest(sighash.to_byte_array());
-                    let signature = secp.sign_ecdsa(&message, &input.secret_key);
-                    signatures.push(PendingSignature::Ecdsa(
-                        index,
-                        input.public_key,
-                        bitcoin::ecdsa::Signature {
-                            signature,
-                            sighash_type: EcdsaSighashType::All,
-                        },
-                    ));
+                        .map_err(|error| CryptoError::Crypto(error.to_string()))?
+                        .to_byte_array()
                 }
-            }
+            };
+            let message = Message::from_digest(digest);
+            let signature = if matches!(input.script_type, ScriptType::P2tr) {
+                let keypair = Keypair::from_secret_key(&secp, &input.secret_key)
+                    .tap_tweak(&secp, None)
+                    .to_keypair();
+                PendingSignature::Taproot(
+                    index,
+                    bitcoin::taproot::Signature {
+                        signature: sign_schnorr_with_rng(&secp, &message, &keypair, &mut fill)?,
+                        sighash_type: TapSighashType::Default,
+                    },
+                )
+            } else {
+                PendingSignature::Ecdsa(
+                    index,
+                    input.public_key,
+                    bitcoin::ecdsa::Signature {
+                        signature: secp.sign_ecdsa(&message, &input.secret_key),
+                        sighash_type: EcdsaSighashType::All,
+                    },
+                )
+            };
+            signature.verify(&secp, &message, prevout)?;
+            signatures.push(signature);
         }
 
         signatures
@@ -828,7 +874,8 @@ pub extern "system" fn Java_network_nito_wallet_nativecore_NitoWalletCryptoModul
 mod tests {
     use super::*;
     use bitcoin::{
-        OutPoint, Sequence, Transaction, TxIn, Txid, Witness, absolute, transaction::Version,
+        Amount, OutPoint, Sequence, Transaction, TxIn, Txid, Witness, absolute,
+        transaction::Version,
     };
 
     const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -1173,6 +1220,104 @@ mod tests {
     }
 
     #[test]
+    fn schnorr_matches_bip340_signing_vectors_with_nonzero_aux() {
+        // Vectors 1–3: https://github.com/bitcoin/bips/blob/master/bip-0340/test-vectors.csv
+        let secp = Secp256k1::new();
+        for (secret, public, aux, digest, expected) in [
+            (
+                "B7E151628AED2A6ABF7158809CF4F3C762E7160F38B4DA56A784D9045190CFEF",
+                "DFF1D77F2A671C5F36183726DB2341BE58FEAE1DA2DECED843240F7B502BA659",
+                "0000000000000000000000000000000000000000000000000000000000000001",
+                "243F6A8885A308D313198A2E03707344A4093822299F31D0082EFA98EC4E6C89",
+                concat!(
+                    "6896BD60EEAE296DB48A229FF71DFE071BDE413E6D43F917DC8DCF8C78DE3341",
+                    "8906D11AC976ABCCB20B091292BFF4EA897EFCB639EA871CFA95F6DE339E4B0A",
+                ),
+            ),
+            (
+                "C90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B14E5C9",
+                "DD308AFEC5777E13121FA72B9CC1B7CC0139715309B086C960E18FD969774EB8",
+                "C87AA53824B4D7AE2EB035A2B5BBBCCC080E76CDC6D1692C4B0B62D798E6D906",
+                "7E2D58D8B3BCDF1ABADEC7829054F90DDA9805AAB56C77333024B9D0A508B75C",
+                concat!(
+                    "5831AAEED7B44BB74E5EAB94BA9D4294C49BCF2A60728D8B4C200F50DD313C1B",
+                    "AB745879A5AD954A72C45A91C3A51D3C7ADEA98D82F8481E0E1E03674A6F3FB7",
+                ),
+            ),
+            (
+                "0B432B2677937381AEF05BB02A66ECD012773062CF3FA2549E44F58ED2401710",
+                "25D1DFF95105F5253C4022F628A996AD3A0D95FBF21D468A1B33F8C160D8F517",
+                "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+                "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+                concat!(
+                    "7EB0509757E246F19449885651611CB965ECC1A187DD51B64FDA1EDC9637D5EC",
+                    "97582B9CB13DB3933705B32BA982AF5AF25FD78881EBB32771FC5922EFC66EA3",
+                ),
+            ),
+        ] {
+            let keypair = Keypair::from_secret_key(&secp, &SecretKey::from_str(secret).unwrap());
+            let public = XOnlyPublicKey::from_str(public).unwrap();
+            let message = Message::from_digest(hex::decode(digest).unwrap().try_into().unwrap());
+            let signature = sign_schnorr_with_rng(&secp, &message, &keypair, |buffer| {
+                hex::decode_to_slice(aux, buffer)
+            })
+            .unwrap();
+            assert_eq!(signature, schnorr::Signature::from_str(expected).unwrap());
+            secp.verify_schnorr(&signature, &message, &public).unwrap();
+        }
+    }
+
+    #[test]
+    fn self_check_rejects_altered_ecdsa_and_schnorr_signatures() {
+        let secp = Secp256k1::new();
+        let secret = SecretKey::from_slice(&[7; 32]).unwrap();
+        let keypair = Keypair::from_secret_key(&secp, &secret);
+        let public = PublicKey::new(keypair.public_key());
+        let message = Message::from_digest([9; 32]);
+        let mut prevout = TxOut {
+            value: Amount::from_sat(100_000),
+            script_pubkey: ScriptBuf::new_p2pkh(&public.pubkey_hash()),
+        };
+
+        let mut bytes = secp.sign_ecdsa(&message, &secret).serialize_compact();
+        bytes[63] ^= 1;
+        let altered = bitcoin::secp256k1::ecdsa::Signature::from_compact(&bytes).unwrap();
+        let pending =
+            PendingSignature::Ecdsa(0, public, bitcoin::ecdsa::Signature::sighash_all(altered));
+        assert!(matches!(
+            pending.verify(&secp, &message, &prevout),
+            Err(CryptoError::Crypto(_))
+        ));
+
+        let (internal_key, _) = keypair.x_only_public_key();
+        prevout.script_pubkey = ScriptBuf::new_p2tr(&secp, internal_key, None);
+        let tweaked = keypair.tap_tweak(&secp, None).to_keypair();
+        let signature = sign_schnorr_with_rng(&secp, &message, &tweaked, getrandom::fill).unwrap();
+        let pending = |signature| {
+            PendingSignature::Taproot(
+                0,
+                bitcoin::taproot::Signature {
+                    signature,
+                    sighash_type: TapSighashType::Default,
+                },
+            )
+        };
+        pending(signature)
+            .verify(&secp, &message, &prevout)
+            .unwrap();
+        let mut bytes = signature.serialize();
+        bytes[63] ^= 1;
+        let altered = schnorr::Signature::from_slice(&bytes).unwrap();
+        let untweaked = sign_schnorr_with_rng(&secp, &message, &keypair, getrandom::fill).unwrap();
+        for invalid in [altered, untweaked] {
+            assert!(matches!(
+                pending(invalid).verify(&secp, &message, &prevout),
+                Err(CryptoError::Crypto(_))
+            ));
+        }
+    }
+
+    #[test]
     fn signs_a_p2wpkh_psbt_without_exporting_a_private_key() {
         let root = master_xpriv(MNEMONIC).unwrap();
         let secret_key = derive_secret(&root, "m/84'/0'/0'/0/0").unwrap();
@@ -1202,81 +1347,113 @@ mod tests {
             value: Amount::from_sat(100_000),
             script_pubkey: script,
         });
-        let response = sign_psbt(
-            &json!({
-                "mnemonic": MNEMONIC,
-                "psbtBase64": BASE64.encode(psbt.serialize()),
-                "signers": [{
-                    "txid": outpoint.txid.to_string(),
-                    "vout": 0,
-                    "path": "m/84'/0'/0'/0/0",
-                    "scriptType": "p2wpkh"
-                }]
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let signed = Psbt::deserialize(
-            &BASE64
-                .decode(response.get("psbtBase64").and_then(Value::as_str).unwrap())
-                .unwrap(),
-        )
-        .unwrap();
+        let response = sign_test_psbt(&psbt, outpoint, "m/84'/0'/0'/0/0", "p2wpkh").unwrap();
+        let signed = decode_signed_psbt(&response);
         assert_eq!(signed.inputs[0].partial_sigs.len(), 1);
         assert_valid_signatures(&signed);
+
+        // ECDSA must still match libsecp256k1's deterministic RFC6979 signer.
+        let prevout = psbt.inputs[0].witness_utxo.as_ref().unwrap();
+        let digest = SighashCache::new(&psbt.unsigned_tx)
+            .p2wpkh_signature_hash(
+                0,
+                &prevout.script_pubkey,
+                prevout.value,
+                EcdsaSighashType::All,
+            )
+            .unwrap();
+        let message = Message::from_digest(digest.to_byte_array());
+        assert_eq!(
+            signed.inputs[0].partial_sigs[&public_key].signature,
+            secp.sign_ecdsa(&message, &secret_key)
+        );
+    }
+
+    fn decode_signed_psbt(response: &Value) -> Psbt {
+        Psbt::deserialize(
+            &BASE64
+                .decode(response["psbtBase64"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn taproot_signing_request() -> String {
+        let path = "m/86'/0'/0'/0/0";
+        let root = master_xpriv(MNEMONIC).unwrap();
+        let secret_key = derive_secret(&root, path).unwrap();
+        let secp = Secp256k1::new();
+        let (internal_key, _) = secret_key.x_only_public_key(&secp);
+        let script = ScriptBuf::new_p2tr(&secp, internal_key, None);
+        let txid = Txid::from_byte_array([0x22; 32]);
+        let mut unsigned = unsigned_spend(OutPoint::new(txid, 0), script.clone());
+        unsigned.input.push(TxIn {
+            previous_output: OutPoint::new(txid, 1),
+            ..TxIn::default()
+        });
+        let mut psbt = Psbt::from_unsigned_tx(unsigned).unwrap();
+        for input in &mut psbt.inputs {
+            input.witness_utxo = Some(TxOut {
+                value: Amount::from_sat(50_000),
+                script_pubkey: script.clone(),
+            });
+            input.tap_internal_key = Some(internal_key);
+        }
+        let signers = [0, 1]
+            .map(|vout| json!({ "txid": txid, "vout": vout, "path": path, "scriptType": "p2tr" }));
+        json!({
+            "mnemonic": MNEMONIC,
+            "psbtBase64": BASE64.encode(psbt.serialize()),
+            "signers": signers,
+        })
+        .to_string()
     }
 
     #[test]
-    fn signs_a_bip86_taproot_psbt() {
-        let root = master_xpriv(MNEMONIC).unwrap();
-        let secret_key = derive_secret(&root, "m/86'/0'/0'/0/0").unwrap();
-        let secp = Secp256k1::new();
-        let keypair = Keypair::from_secret_key(&secp, &secret_key);
-        let (internal_key, _) = keypair.x_only_public_key();
-        let script = ScriptBuf::new_p2tr(&secp, internal_key, None);
-        let outpoint = OutPoint::new(Txid::from_byte_array([0x22; 32]), 1);
-        let unsigned = Transaction {
-            version: Version::TWO,
-            lock_time: absolute::LockTime::ZERO,
-            input: vec![TxIn {
-                previous_output: outpoint,
-                script_sig: ScriptBuf::new(),
-                sequence: Sequence::MAX,
-                witness: Witness::new(),
-            }],
-            output: vec![TxOut {
-                value: Amount::from_sat(90_000),
-                script_pubkey: script.clone(),
-            }],
-        };
-        let mut psbt = Psbt::from_unsigned_tx(unsigned).unwrap();
-        psbt.inputs[0].witness_utxo = Some(TxOut {
-            value: Amount::from_sat(100_000),
-            script_pubkey: script,
+    fn signs_a_bip86_taproot_psbt_with_fresh_randomness_per_input() {
+        let request = taproot_signing_request();
+        let first = decode_signed_psbt(&sign_psbt(&request).unwrap());
+        let second = decode_signed_psbt(&sign_psbt(&request).unwrap());
+        assert_valid_signatures(&first);
+        assert_valid_signatures(&second);
+        assert_eq!(first.unsigned_tx, second.unsigned_tx);
+        for (a, b) in first.inputs.iter().zip(&second.inputs) {
+            assert_ne!(a.tap_key_sig, b.tap_key_sig);
+        }
+    }
+
+    #[test]
+    fn taproot_entropy_failure_aborts_the_entire_psbt() {
+        let request = taproot_signing_request();
+        let mut calls = 0;
+        let result = sign_psbt_with_rng(&request, |buffer| {
+            assert_eq!(buffer.len(), 32);
+            calls += 1;
+            if calls == 2 {
+                buffer[..4].fill(0xff);
+                return Err(());
+            }
+            buffer.fill(1);
+            Ok(())
         });
-        psbt.inputs[0].tap_internal_key = Some(internal_key);
-        let response = sign_psbt(
-            &json!({
-                "mnemonic": MNEMONIC,
-                "psbtBase64": BASE64.encode(psbt.serialize()),
-                "signers": [{
-                    "txid": outpoint.txid.to_string(),
-                    "vout": 1,
-                    "path": "m/86'/0'/0'/0/0",
-                    "scriptType": "p2tr"
-                }]
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let signed = Psbt::deserialize(
-            &BASE64
-                .decode(response.get("psbtBase64").and_then(Value::as_str).unwrap())
-                .unwrap(),
-        )
-        .unwrap();
-        assert!(signed.inputs[0].tap_key_sig.is_some());
-        assert_valid_signatures(&signed);
+        assert_eq!(calls, 2);
+        assert!(matches!(result, Err(CryptoError::Entropy)));
+
+        // A broken source reporting success without writing any bytes must fail too.
+        let result = sign_psbt_with_rng(&request, |_| Ok::<(), ()>(()));
+        assert!(matches!(result, Err(CryptoError::Entropy)));
+    }
+
+    #[test]
+    fn rejects_preexisting_signatures_before_drawing_entropy() {
+        let request = taproot_signing_request();
+        let signed = sign_psbt(&request).unwrap();
+        let mut repeated: Value = serde_json::from_str(&request).unwrap();
+        repeated["psbtBase64"] = signed["psbtBase64"].clone();
+        let result = sign_psbt_with_rng(&repeated.to_string(), |_| -> Result<(), ()> {
+            panic!("a signed PSBT must fail validation before signing")
+        });
+        assert!(matches!(result, Err(CryptoError::InvalidPsbt(_))));
     }
 
     #[test]
