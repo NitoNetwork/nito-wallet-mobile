@@ -6,10 +6,9 @@ import apk from '../.github/workflows/android-apk.yml?raw';
 import ios from '../.github/workflows/ios-device-app.yml?raw';
 import { resolveSignedRelease } from '../scripts/resolve-signed-release.mjs';
 
-const main = 'refs/heads/main';
 const tag = '2.0.10';
 const ref = `refs/tags/${tag}`;
-const head = 'a'.repeat(40);
+const tagObject = 'a'.repeat(40);
 const commit = 'b'.repeat(40);
 const other = 'c'.repeat(40);
 const candidates = [
@@ -22,7 +21,7 @@ const candidates = [
 ].join('\n');
 
 // Model Git results without depending on the developer's checkout, keys or agent.
-function gitFixture({ tags = candidates, version = tag, validCommit = true, ancestor = true } = {}) {
+function gitFixture({ tags = candidates, version = tag, validCommit = true } = {}) {
   return vi.fn((...args: string[]) => {
     if (args[0] === 'for-each-ref') return tags;
     if (args.includes('verify-tag')) {
@@ -35,10 +34,9 @@ function gitFixture({ tags = candidates, version = tag, validCommit = true, ance
     }
     if (args[0] === 'show' && args[1] === `${commit}:package.json`) return JSON.stringify({ version });
     if (args[0] === 'show' && args[1] === `${other}:package.json`) return JSON.stringify({ version: '2.0.9' });
-    if (args[0] === 'rev-parse') return args.at(-1)!.split('^')[0]!;
-    if (args[0] === 'merge-base') {
-      if (!ancestor && args[2] === commit) throw new Error('Unrelated history');
-      return '';
+    if (args[0] === 'rev-parse') {
+      const sha = args.at(-1)!.split('^')[0]!;
+      return sha === tagObject ? commit : sha;
     }
     throw new Error(`Unexpected git command: ${args.join(' ')}`);
   });
@@ -57,21 +55,24 @@ describe('signed mobile builds', () => {
     }
   });
 
-  it('uses the same signed iOS checker for the self-test and the build log outside the tagged tree', () => {
+  it('uses the iOS checker from the verified tag for both the self-test and the build log', () => {
     const checkout = ios.indexOf('git checkout --detach "$commit"');
-    const verify = ios.indexOf('verify-commit "$policy_commit"');
-    const extract = ios.indexOf('git show "${policy_commit}:scripts/assert-ios-owned-warning-free.mjs" > "$RUNNER_TEMP/ios-warning-gate.mjs"');
-    expect(ios).toContain('git rev-parse "${GITHUB_SHA}^{commit}"');
-    expect(ios).toContain('gpg.ssh.allowedSignersFile="$PWD/.github/mobile-release-signers"');
-    expect(verify).toBeGreaterThan(checkout);
-    expect(extract).toBeGreaterThan(verify);
-    expect(ios.indexOf('node "$RUNNER_TEMP/ios-warning-gate.mjs" --self-test')).toBeGreaterThan(extract);
-    expect(ios).toContain('node "$RUNNER_TEMP/ios-warning-gate.mjs" ios-xcodebuild.log');
+    const selfTest = ios.indexOf('npm run warnings:ios-self-test');
+    expect(selfTest).toBeGreaterThan(checkout);
+    expect(ios.indexOf('node scripts/assert-ios-owned-warning-free.mjs ios-xcodebuild.log')).toBeGreaterThan(selfTest);
+    expect(ios).not.toContain('policy_commit');
+    expect(ios).not.toContain('$RUNNER_TEMP/ios-warning-gate.mjs');
+  });
+
+  it.each(['refs/heads/main', 'refs/heads/feature', `refs/heads/${tag}`])('rejects %s before invoking Git', branch => {
+    const git = gitFixture();
+    expect(() => resolveSignedRelease(git, branch, commit)).toThrow();
+    expect(git).not.toHaveBeenCalled();
   });
 
   it('selects the highest trusted release reachable from main and verifies both signatures', () => {
     const git = gitFixture();
-    expect(resolveSignedRelease(git, main, head)).toEqual({ tag, commit });
+    expect(resolveSignedRelease(git, ref, commit)).toEqual({ tag, commit });
     const calls = git.mock.calls;
     expect(calls.find(args => args[0] === 'for-each-ref')).toEqual(expect.arrayContaining([
       '--merged=refs/remotes/origin/main', '--sort=-version:refname',
@@ -81,22 +82,23 @@ describe('signed mobile builds', () => {
         command, target, expect.stringMatching(/^gpg\.ssh\.allowedSignersFile=.*mobile-release-signers$/),
       ]));
     }
-    expect(git).toHaveBeenCalledWith('merge-base', '--is-ancestor', commit, head);
+    expect(git).toHaveBeenCalledWith('rev-parse', commit + '^{commit}');
   });
 
-  it('accepts a dispatch from the exact latest signed tag', () => {
-    expect(resolveSignedRelease(gitFixture(), ref, commit)).toEqual({ tag, commit });
+  it('peels the annotated tag object to the verified commit', () => {
+    const git = gitFixture();
+    expect(resolveSignedRelease(git, ref, tagObject)).toEqual({ tag, commit });
+    expect(git).toHaveBeenCalledWith('rev-parse', tagObject + '^{commit}');
   });
 
-  it('rejects stale tags, moved targets and unrelated branches', () => {
+  it('rejects stale tags and moved targets', () => {
     expect(() => resolveSignedRelease(gitFixture(), 'refs/tags/2.0.9', other)).toThrow();
     expect(() => resolveSignedRelease(gitFixture(), ref, other)).toThrow();
-    expect(() => resolveSignedRelease(gitFixture(), 'refs/heads/feature', commit)).toThrow();
   });
 
   it('never builds main or an older release as a fallback for an invalid target', () => {
-    for (const options of [{ tags: '' }, { validCommit: false }, { version: '2.0.9' }, { ancestor: false }]) {
-      expect(() => resolveSignedRelease(gitFixture(options), main, head)).toThrow();
+    for (const options of [{ tags: '' }, { validCommit: false }, { version: '2.0.9' }]) {
+      expect(() => resolveSignedRelease(gitFixture(options), ref, commit)).toThrow();
     }
   });
 });

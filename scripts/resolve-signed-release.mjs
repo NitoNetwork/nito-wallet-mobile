@@ -13,8 +13,8 @@ const version = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const objectId = /^[a-f0-9]{40}$/;
 
 export function resolveSignedRelease(git, ref, sha) {
-  if (!objectId.test(sha) || (ref !== 'refs/heads/main' && !ref?.startsWith('refs/tags/'))) {
-    throw new Error('Dispatch from main or the latest signed release tag.');
+  if (!objectId.test(sha) || !ref?.startsWith('refs/tags/')) {
+    throw new Error('Start this workflow from the latest signed release tag, not a branch.');
   }
   const tags = git(
     'for-each-ref', '--merged=refs/remotes/origin/main', '--sort=-version:refname',
@@ -37,9 +37,7 @@ export function resolveSignedRelease(git, ref, sha) {
     if (JSON.parse(git('show', commit + ':package.json')).version !== tag) {
       throw new Error('Signed tag and package version differ.');
     }
-    if (ref === 'refs/heads/main') {
-      git('merge-base', '--is-ancestor', commit, sha);
-    } else if (ref !== 'refs/tags/' + tag || git('rev-parse', sha + '^{commit}') !== commit) {
+    if (ref !== 'refs/tags/' + tag || git('rev-parse', sha + '^{commit}') !== commit) {
       throw new Error('The requested ref does not match the latest signed release.');
     }
     return { tag, commit };

@@ -20,12 +20,13 @@ Google Play AAB and iOS device application can be built independently.
 
 ## Signed build source
 
-Dispatch **Android APK** and **iOS Device App** on the same latest signed tag.
-When dispatched on `main`, these workflows also select the highest stable
-`X.Y.Z` tag reachable from `main` signed by a key in
+Dispatch **Android APK** and **iOS Device App** directly from the same latest
+signed tag (`--ref X.Y.Z`). Both workflows reject branch dispatches, including
+`main`. The tag must be the highest stable `X.Y.Z` reachable from `main`
+and signed by a key in
 [`mobile-release-signers`](../.github/mobile-release-signers). They ignore
 lightweight, untrusted and renamed tags. A tag dispatch must match that version
-and commit. Other branches are not supported.
+and commit. The workflow, checks and application must all come from that tag.
 
 Before installing dependencies, each job verifies the target commit signature
 and checks that the tag matches `package.json`. It checks out that exact commit
@@ -52,13 +53,6 @@ certificates. Google Play App Signing configuration and store declarations are
 separate release approvals.
 
 ## iOS
-
-For an iOS log-checker fix made after tagging, start a **new** manual run on
-`main` instead of re-running an old job. The app still builds from the latest
-verified tag. The workflow verifies its own commit against the tagged signer
-list, then extracts only the Xcode log checker into the runner's temporary
-directory. The self-test and final audit run that same checker. A re-run uses
-the original workflow revision, not the updated one.
 
 Run the `iOS Device App` workflow. The public workflow produces an unsigned
 device IPA suitable for development signing or sideloading. App Store and
