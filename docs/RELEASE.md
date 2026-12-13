@@ -14,7 +14,24 @@ Google Play AAB and iOS device application can be built independently.
 6. Run the Android and iOS warning-policy self-tests and verify each platform
    build log.
 7. Confirm that credential scans are clean.
-8. Build each required platform once from the reviewed release commit.
+8. SSH-sign the reviewed commit and its annotated numeric tag (for example,
+   `2.0.8`). Push `main` and the new tag atomically, then verify both signatures
+   and the tag target on GitHub before starting the builds.
+
+## Signed build source
+
+Dispatch **Android APK** and **iOS Device App** on the same latest signed tag.
+When dispatched on `main`, these workflows also select the highest stable
+`X.Y.Z` tag reachable from `main` signed by a key in
+[`mobile-release-signers`](../.github/mobile-release-signers). They ignore
+lightweight, untrusted and renamed tags. A tag dispatch must match that version
+and commit. Other branches are not supported.
+
+Before installing dependencies, each job verifies the target commit signature
+and checks that the tag matches `package.json`. It checks out that exact commit
+by SHA, never the untagged branch tip. A missing trusted tag, invalid target or
+version mismatch stops the build. Check the verified SHA in both build logs.
+Signing a Git tag does not sign the iOS app or publish a GitHub Release.
 
 ## Android
 
@@ -45,6 +62,6 @@ archive.
 
 ## Publication
 
-Create a release tag, publish checksums with the release artifacts, and link to
+Reuse the verified build tag, publish checksums with the release artifacts, and link to
 the exact source commit. Do not publish an artifact if its workflow, device
 tests or security review failed.
