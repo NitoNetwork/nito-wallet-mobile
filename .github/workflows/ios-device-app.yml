@@ -45,6 +45,20 @@ jobs:
           git checkout --detach "$commit"
           test "$(git rev-parse HEAD)" = "$commit"
 
+      - name: Load the signed workflow's Xcode log checker
+        shell: bash
+        run: |
+          set -euo pipefail
+          # CI fixes may postdate the release. Keep the tagged app tree intact.
+          policy_commit="$(git rev-parse "${GITHUB_SHA}^{commit}")"
+          git -c gpg.format=ssh -c gpg.minTrustLevel=fully \
+            -c gpg.openpgp.program=false -c gpg.x509.program=false \
+            -c gpg.ssh.allowedSignersFile="$PWD/.github/mobile-release-signers" \
+            verify-commit "$policy_commit"
+          git show "${policy_commit}:scripts/assert-ios-owned-warning-free.mjs" > "$RUNNER_TEMP/ios-warning-gate.mjs"
+          test -s "$RUNNER_TEMP/ios-warning-gate.mjs"
+          echo "Using Xcode log checker from $policy_commit"
+
       - name: Select Xcode 26.6
         shell: bash
         run: |
@@ -102,7 +116,7 @@ jobs:
       - name: Verify warning policy
         run: |
           npm run warnings:self-test
-          npm run warnings:ios-self-test
+          node "$RUNNER_TEMP/ios-warning-gate.mjs" --self-test
           npm run warnings:ios-pods-self-test
           npm run audit:ruby-build:self-test
           npm run warnings:source
@@ -257,7 +271,7 @@ jobs:
           set -e
 
           WARNING_STATUS=0
-          node scripts/assert-ios-owned-warning-free.mjs ios-xcodebuild.log || WARNING_STATUS=$?
+          node "$RUNNER_TEMP/ios-warning-gate.mjs" ios-xcodebuild.log || WARNING_STATUS=$?
 
           if [[ "$BUILD_STATUS" -ne 0 ]]; then
             exit "$BUILD_STATUS"

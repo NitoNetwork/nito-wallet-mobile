@@ -50,13 +50,17 @@ function normalizeLogLines(lines) {
     const previousIndex = normalized.length - 1;
     const previous = normalized[previousIndex];
 
-    if (
-      previous &&
-      /\/main\.jsbun\s*$/i.test(previous) &&
-      /^\s*dle:\d+:\d+:\s+warning:/i.test(line)
-    ) {
-      normalized[previousIndex] = `${previous.trimEnd()}${line.trimStart()}`;
-      continue;
+    // Xcode can wrap a Hermes diagnostic anywhere in the location or just
+    // before "warning:". Only join adjacent fragments of a complete bundle
+    // diagnostic, never a project path followed by an unrelated warning.
+    if (previous && /^\s*\/[^:]*\/main[^/]*$/i.test(previous) && !warningPattern.test(previous)) {
+      const joined = previous.trimEnd() + line.trimStart();
+      const bundle = joined.match(/^(\s*\/[^:]*\/main\.jsbundle:\d+:\d+:)\s*(warning:.*)$/i);
+      if (bundle && (!/^\s*warning:/i.test(line) ||
+          /^warning:\s+the variable "[^"]+" was not declared in\b/i.test(bundle[2]))) {
+        normalized[previousIndex] = `${bundle[1]} ${bundle[2]}`;
+        continue;
+      }
     }
 
     normalized.push(line);
@@ -91,18 +95,29 @@ function runSelfTest() {
     }
   }
 
-  const wrappedBundleWarning = normalizeLogLines([
-    '/repo/ios-build/Build/Products/Release-iphoneos/main.jsbun',
-    'dle:31530:25: warning: the variable "TextDecoder" was not declared in anonymous function',
-  ]);
-  if (
-    wrappedBundleWarning.length !== 1 ||
-    classifyWarning(wrappedBundleWarning[0]) !== 'generated JavaScript bundle'
-  ) {
-    throw new Error('iOS warning classifier self-test failed for a wrapped bundle warning');
+  const location = '/repo/ios-build/Build/Products/Release-iphoneos/main.jsbundle:34179:19:';
+  const diagnostic = 'warning: the variable "URL" was not declared in function "getBundleUrl"';
+  const wrappedCases = [
+    [['/repo/ios/main.jsbun', 'dle:31530:25: warning: the variable "TextDecoder" was not declared in anonymous function'], ['generated JavaScript bundle']],
+    [[location + ' ', diagnostic], ['generated JavaScript bundle']],
+    [[location, '  ' + diagnostic], ['generated JavaScript bundle']],
+    [[location.slice(0, -5), location.slice(-5) + ' ' + diagnostic], ['generated JavaScript bundle']],
+    [[location, diagnostic, 'warning: unexpected'], ['generated JavaScript bundle', 'Nito project or unknown']],
+    [[location, 'warning: unexpected'], ['Nito project or unknown']],
+    [[location, '', diagnostic], ['Nito project or unknown']],
+    [[location, "warning: unknown warning group: 'NoUsage'"], ['corrected dependency regression']],
+    [['/repo/ios/main.jsbundle:34179:', diagnostic], ['Nito project or unknown']],
+    [['/repo/src/main.ts:34179:19:', diagnostic], ['Nito project or unknown']],
+    [[diagnostic], ['Nito project or unknown']],
+  ];
+  for (const [lines, expected] of wrappedCases) {
+    const actual = normalizeLogLines(lines).map(classifyWarning).filter(Boolean);
+    if (actual.length !== expected.length || actual.some((value, i) => value !== expected[i])) {
+      throw new Error(`iOS warning classifier self-test failed for: ${lines.join(' | ')}`);
+    }
   }
 
-  console.log(`iOS warning classifier self-test passed (${cases.length + 1} cases).`);
+  console.log(`iOS warning classifier self-test passed (${cases.length + wrappedCases.length} cases).`);
 }
 
 if (logPath === '--self-test') {

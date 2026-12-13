@@ -57,6 +57,18 @@ describe('signed mobile builds', () => {
     }
   });
 
+  it('uses the same signed iOS checker for the self-test and the build log outside the tagged tree', () => {
+    const checkout = ios.indexOf('git checkout --detach "$commit"');
+    const verify = ios.indexOf('verify-commit "$policy_commit"');
+    const extract = ios.indexOf('git show "${policy_commit}:scripts/assert-ios-owned-warning-free.mjs" > "$RUNNER_TEMP/ios-warning-gate.mjs"');
+    expect(ios).toContain('git rev-parse "${GITHUB_SHA}^{commit}"');
+    expect(ios).toContain('gpg.ssh.allowedSignersFile="$PWD/.github/mobile-release-signers"');
+    expect(verify).toBeGreaterThan(checkout);
+    expect(extract).toBeGreaterThan(verify);
+    expect(ios.indexOf('node "$RUNNER_TEMP/ios-warning-gate.mjs" --self-test')).toBeGreaterThan(extract);
+    expect(ios).toContain('node "$RUNNER_TEMP/ios-warning-gate.mjs" ios-xcodebuild.log');
+  });
+
   it('selects the highest trusted release reachable from main and verifies both signatures', () => {
     const git = gitFixture();
     expect(resolveSignedRelease(git, main, head)).toEqual({ tag, commit });

@@ -53,6 +53,13 @@ separate release approvals.
 
 ## iOS
 
+For an iOS log-checker fix made after tagging, start a **new** manual run on
+`main` instead of re-running an old job. The app still builds from the latest
+verified tag. The workflow verifies its own commit against the tagged signer
+list, then extracts only the Xcode log checker into the runner's temporary
+directory. The self-test and final audit run that same checker. A re-run uses
+the original workflow revision, not the updated one.
+
 Run the `iOS Device App` workflow. The public workflow produces an unsigned
 device IPA suitable for development signing or sideloading. App Store and
 TestFlight publication require an Apple Developer team, distribution
