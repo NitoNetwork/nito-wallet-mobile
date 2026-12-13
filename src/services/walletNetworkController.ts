@@ -1,11 +1,11 @@
 import {
+  ElectrumInvalidResponseError,
   ElectrumSessionUnhealthyError,
   type NitoElectrumClient,
 } from '../network/electrum';
 import type { NetworkState, Wallet } from '../ui/types';
 import { cryptoForWallet } from '../wallet/walletIdentity';
 import {
-  refreshKnownUsedAddresses,
   scanTransparentWallet,
   TransparentScanIncompleteError,
   type HdScanRequirement,
@@ -19,6 +19,7 @@ import {
 } from './historyExport';
 import type { OptionalCacheRead } from './cachePolicy';
 import { createElectrumClient } from './electrumClientFactory';
+import { renewTransparentSubscriptions } from './transparentSubscriptions';
 import {
   DirtyRequestQueue,
   DirtySyncQueue,
@@ -42,7 +43,10 @@ import { userFacingErrorMessage } from './walletStorageError';
 
 const COINBASE_MATURITY = 101;
 
-export type WalletSyncOptions = DirtySyncOptions & { postBroadcastObservation?: boolean };
+export type WalletSyncOptions = DirtySyncOptions & {
+  postBroadcastObservation?: boolean;
+  recheckSubscriptions?: boolean;
+};
 export type WalletNetworkHistoryPublicationMode = WalletHistoryPublicationMode | 'replace';
 
 export const createEmptyNetworkState = (): NetworkState => ({
@@ -177,6 +181,7 @@ export const canUseFreshHistoryCache = ({
   !cacheReadFailed
   && !options.force
   && !options.rescanGap
+  && !options.recheckSubscriptions
   && cacheAlreadyFresh
   && hasSnapshot
   && heightUnchanged
@@ -186,6 +191,7 @@ export const prefetchWalletSnapshot = async (
   wallet: Wallet,
   client: NitoElectrumClient,
   issuedAddresses: readonly HdScanRequirement[] = [],
+  isCurrent?: () => boolean,
 ): Promise<WalletSnapshotCache> => {
   await client.connect();
   const snapshot = await scanTransparentWallet({
@@ -195,6 +201,7 @@ export const prefetchWalletSnapshot = async (
     gapLimit: 20,
     includeHistory: false,
     issuedAddresses,
+    isCurrent,
   });
   if (!client.connected) {
     throw new ElectrumSessionUnhealthyError(
@@ -272,7 +279,6 @@ export const scanWalletNetwork = async ({
   currentNetwork,
   client,
   cacheReadFailed,
-  cacheAlreadyFresh,
   options,
   onProgress,
   isCurrent,
@@ -282,45 +288,49 @@ export const scanWalletNetwork = async ({
   currentNetwork: NetworkState;
   client: NitoElectrumClient;
   cacheReadFailed: boolean;
-  cacheAlreadyFresh: boolean;
   options: WalletSyncOptions;
   onProgress: (done: number, total: number) => void;
   isCurrent: () => boolean;
   issuedAddresses: readonly HdScanRequirement[];
-}): Promise<TransparentWalletSnapshot> => {
+}): Promise<{ snapshot: TransparentWalletSnapshot; generation: number; height: number; revision: number }> => {
   const onlyAddresses = options.pendingOnly && currentNetwork.snapshot
     ? [...new Set([
         ...(options.onlyAddresses ?? []),
         ...pendingRefreshAddresses(currentNetwork.snapshot),
       ])]
     : options.onlyAddresses;
-  const scan = () => currentNetwork.snapshot && !options.rescanGap && !cacheReadFailed
-    ? refreshKnownUsedAddresses({
-        snapshot: currentNetwork.snapshot,
-        electrum: client,
-        includeHistory: true,
-        onlyAddresses,
-        onProgress,
-      })
-    : scanTransparentWallet({
-        mnemonic: wallet.mnemonic,
-        crypto: cryptoForWallet(wallet),
-        electrum: client,
-        gapLimit: 20,
-        includeHistory: (
-          !cacheAlreadyFresh || Boolean(options.force) || Boolean(options.rescanGap)
-        ),
-        previousSnapshot: currentNetwork.snapshot,
-        onProgress,
-        issuedAddresses,
-      });
+  let targeted = !options.rescanGap && !cacheReadFailed && onlyAddresses?.length
+    ? onlyAddresses : undefined;
+  const scan = async () => {
+    const generation = client.connectionGeneration;
+    const height = client.blockHeight;
+    const revision = client.chainRevision;
+    const snapshot = await scanTransparentWallet({
+      mnemonic: wallet.mnemonic,
+      crypto: cryptoForWallet(wallet),
+      electrum: client,
+      gapLimit: 20,
+      includeHistory: true,
+      previousSnapshot: currentNetwork.snapshot,
+      onlyAddresses: targeted,
+      onProgress,
+      issuedAddresses,
+      isCurrent,
+    });
+    if (!client.connected || client.connectionGeneration !== generation) {
+      throw new ElectrumSessionUnhealthyError('ElectrumX connection changed during scan.');
+    }
+    return { snapshot, generation, height, revision };
+  };
 
   try {
     return await scan();
   } catch (caught) {
-    if (!(caught instanceof ElectrumSessionUnhealthyError)) throw caught;
+    if (!(caught instanceof ElectrumSessionUnhealthyError) || !isCurrent()) throw caught;
     await client.connect();
     if (!isCurrent()) throw caught;
+    // The replacement server may have missed changes on any address.
+    targeted = undefined;
     return scan();
   }
 };
@@ -397,16 +407,17 @@ export const synchronizeWalletNetwork = async (
     const client = ports.getClient() ?? createElectrumClient();
     ports.setClient(client);
     await client.connect();
-    const serverUrl = client.currentServerUrl;
+    let serverUrl = client.currentServerUrl;
+    let generation = client.connectionGeneration;
     const requireConnectedSession = () => {
-      if (!client.connected) {
+      if (!client.connected || generation !== client.connectionGeneration) {
         throw new ElectrumSessionUnhealthyError(
           new Error('ElectrumX connection closed before synchronization completed.'),
         );
       }
     };
     if (!ports.controller.isCurrent(session)) return;
-    const knownHeight = client.blockHeight || currentNetwork.height;
+    let knownHeight = client.blockHeight;
     const cacheRead = await ports.readHistoryCache(activeWallet.walletId);
     const issuedAddresses = await ports.readHdAddressRequirements(activeWallet.walletId);
     const cacheReadFailed = cacheRead.status === 'failed';
@@ -434,7 +445,15 @@ export const synchronizeWalletNetwork = async (
       && Boolean(currentNetwork.snapshot)
     );
 
-    if (canUseFreshHistoryCache({
+    // Persisted quick snapshots omit per-address history and cannot prove that
+    // the same-height mempool or even the selected server is unchanged.
+    const live = currentNetwork.status === 'connected'
+      && currentNetwork.snapshot
+      && ports.controller.covers(client, currentNetwork.snapshot)
+      && issuedAddresses.every((requirement) => currentNetwork.snapshot!.addresses.some((row) =>
+        row.accountKey === requirement.accountKey && row.branch === requirement.branch
+        && row.index === requirement.highestIssuedIndex));
+    if (live && canUseFreshHistoryCache({
       cacheReadFailed,
       cacheAlreadyFresh,
       hasSnapshot: Boolean(currentNetwork.snapshot),
@@ -479,23 +498,26 @@ export const synchronizeWalletNetwork = async (
         ports.setHistoryProgress({ done, total });
       }
     };
-    let snapshot = await scanWalletNetwork({
+    if (live && options.recheckSubscriptions) renewTransparentSubscriptions(client);
+    const result = await scanWalletNetwork({
       wallet: activeWallet,
       currentNetwork,
       client,
       cacheReadFailed,
-      cacheAlreadyFresh,
-      options,
+      options: live && !options.recheckSubscriptions ? options : { ...options, rescanGap: true },
       onProgress,
       isCurrent: () => ports.controller.isCurrent(session),
       issuedAddresses,
     });
     if (!ports.controller.isCurrent(session)) return;
+    generation = result.generation;
     requireConnectedSession();
-    const historyMode: WalletHistoryPublicationMode = (
-      !options.pendingOnly
-      && options.onlyAddresses === undefined
-    ) ? 'authoritative' : 'partial';
+    knownHeight = result.height;
+    serverUrl = client.currentServerUrl;
+    let { snapshot } = result;
+    // A targeted scan retains all untouched address rows. The aggregate is
+    // complete, so an evicted or replaced transaction must not be unioned back.
+    const historyMode: WalletHistoryPublicationMode = 'authoritative';
     const previousHistory = normalizeWalletHistory([
       ...cache.history,
       ...(ports.getNetwork().snapshot?.history ?? []),
@@ -506,16 +528,8 @@ export const synchronizeWalletNetwork = async (
       historyMode,
     );
     snapshot = { ...snapshot, history: mergedHistory };
-    if (!cacheAlreadyFresh || options.force || options.rescanGap) {
-      requireConnectedSession();
-      await ports.saveHistory(
-        activeWallet.walletId,
-        mergedHistory,
-        historyMode === 'authoritative' ? knownHeight : cache.fullHistoryHeight,
-        historyMode,
-      );
-      if (!ports.controller.isCurrent(session)) return;
-    }
+    requireConnectedSession();
+    await ports.saveHistory(activeWallet.walletId, mergedHistory, knownHeight, historyMode);
     if (!ports.controller.isCurrent(session)) return;
     requireConnectedSession();
     const nextNetwork: NetworkState = {
@@ -529,13 +543,21 @@ export const synchronizeWalletNetwork = async (
     await ports.saveSnapshot(activeWallet.walletId, toQuickWalletSnapshot(snapshot), knownHeight);
     if (!ports.controller.isCurrent(session)) return;
     requireConnectedSession();
+    ports.controller.recordCoverage(client, snapshot);
     publishNetwork(nextNetwork, historyMode);
+    if (client.chainRevision !== result.revision) {
+      // A tip may have changed before the first React observer was bound.
+      ports.controller.deferReconciliation();
+    }
   } catch (caught) {
     if (!ports.controller.isCurrent(session)) return;
     const fallbackNetwork = ports.getNetwork();
     const client = ports.getClient();
-    if (caught instanceof TransparentScanIncompleteError && client?.connected) {
-      client.disconnect(new ElectrumSessionUnhealthyError(caught));
+    if (caught instanceof TransparentScanIncompleteError || caught instanceof ElectrumInvalidResponseError) {
+      client?.rejectWalletScan(caught);
+    } else if (caught instanceof ElectrumSessionUnhealthyError && client?.connected) {
+      // A replacement socket became ready while the previous result was being saved.
+      ports.controller.deferReconciliation();
     }
     const message = userFacingErrorMessage(
       caught,
@@ -570,11 +592,29 @@ export class WalletNetworkController {
   private readonly dirty = new DirtySyncQueue();
   private readonly dirtyEnrichment = new DirtyRequestQueue();
   private prefetchGeneration = 0;
+  private coverage?: {
+    client: NitoElectrumClient;
+    generation: number;
+    addresses: TransparentWalletSnapshot['addresses'];
+  };
+
+  covers(client: NitoElectrumClient, snapshot: TransparentWalletSnapshot): boolean {
+    return this.coverage?.client === client
+      && this.coverage.generation === client.connectionGeneration
+      && this.coverage.addresses === snapshot.addresses;
+  }
+
+  recordCoverage(client: NitoElectrumClient, snapshot: TransparentWalletSnapshot): void {
+    client.confirmWalletSync();
+    this.coverage = { client, generation: client.connectionGeneration, addresses: snapshot.addresses };
+  }
+
   private syncing = false;
   private enriching = false;
 
   beginWalletSession(walletId: string): WalletSessionToken {
     this.prefetchGeneration += 1;
+    this.coverage = undefined;
     this.syncing = false;
     this.enriching = false;
     this.dirty.clear();
@@ -584,6 +624,7 @@ export class WalletNetworkController {
 
   cancel(): void {
     this.prefetchGeneration += 1;
+    this.coverage = undefined;
     this.syncing = false;
     this.enriching = false;
     this.dirty.clear();
@@ -646,6 +687,10 @@ export class WalletNetworkController {
   finishSync(requestSync: (next: WalletSyncOptions) => void): boolean {
     this.syncing = false;
     return this.dirty.flush(false, requestSync);
+  }
+
+  deferReconciliation(): void {
+    this.dirty.defer({ force: true, silent: true, rescanGap: true });
   }
 
   clearPendingSync(): void {

@@ -3,6 +3,18 @@ import { describe, expect, it, vi } from 'vitest';
 import { DirtyRequestQueue, DirtySyncQueue } from './syncDirtyQueue';
 
 describe('dirty synchronization queue', () => {
+  it('keeps new payments and pending confirmations together in a trailing scan', () => {
+    const queue = new DirtySyncQueue();
+    const request = vi.fn();
+    queue.request({ force: true, onlyAddresses: ['a'] }, true, request);
+    queue.request({ force: true, pendingOnly: true }, true, request);
+    queue.request({ force: true, onlyAddresses: ['a', 'b'] }, true, request);
+    queue.flush(false, request);
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      pendingOnly: true, onlyAddresses: ['a', 'b'], rescanGap: false,
+    }));
+  });
+
   it('guarantees one trailing sync for events received while a sync is active', () => {
     const queue = new DirtySyncQueue();
     const requestSync = vi.fn();

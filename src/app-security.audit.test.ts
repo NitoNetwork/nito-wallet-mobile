@@ -20,6 +20,8 @@ import sessionSource from './services/session.ts?raw';
 import vaultSource from './services/vault.ts?raw';
 import screensSource from './ui/screens.tsx?raw';
 import subscriptionsSource from './hooks/useWalletSubscriptions.ts?raw';
+import subscriptionPolicySource from './services/walletSubscriptionPolicy.ts?raw';
+import watchesSource from './services/transparentSubscriptions.ts?raw';
 import screenProtectionSource from './hooks/useWalletScreenProtection.ts?raw';
 import screenProtectionPolicySource from './services/screenProtection.ts?raw';
 import transparentScanSource from './wallet/transparentScan.ts?raw';
@@ -35,7 +37,7 @@ import androidBuildPolicySource from '../plugins/withNitoAndroidBuildPolicy.cjs?
 import androidLintFixesSource from '../plugins/withNitoAndroidLintFixes.cjs?raw';
 import androidPermissionAuditSource from '../scripts/assert-android-permissions.mjs?raw';
 import androidResourcePatchSource from '../scripts/patch-android-splash-resources.mjs?raw';
-import expoFileSystemPatchSource from '../patches/expo-file-system+58.0.16.patch?raw';
+import expoFileSystemPatchSource from '../patches/expo-file-system+58.0.18.patch?raw';
 import expoScreenCapturePatchSource from '../patches/expo-screen-capture+58.0.6.patch?raw';
 import nativeCryptoSource from '../native/nito-wallet-crypto/src/lib.rs?raw';
 import cargoConfigSource from '../.cargo/config.toml?raw';
@@ -416,10 +418,10 @@ describe('mobile wallet UX and security invariants', () => {
 
   it('reports subscription read failures instead of dropping the subscription silently', () => {
     expect(subscriptionsSource).toContain('onConnectionError');
-    expect(subscriptionsSource).toMatch(
-      /catch \(error\) \{[\s\S]*?reportConnectionErrorIfCurrent\(error\);/,
-    );
-    expect(subscriptionsSource).toContain('subscriptionRunGuardRef.current.invalidate();');
+    expect(subscriptionPolicySource).toMatch(/if \(!active \|\| !isCurrent\(\)\) return;[\s\S]*?onConnectionError\(/);
+    expect(transparentScanSource).toContain('await watchAddressStatus(');
+    expect(watchesSource).toMatch(/catch \(error\) \{[\s\S]*?pool.watches.delete\(address\);\s*throw error;/);
+    expect(subscriptionsSource).toContain('controller.isCurrent(session)');
   });
 
   it('queues Electrum events received during synchronization and serializes subscription refreshes', () => {
@@ -427,7 +429,9 @@ describe('mobile wallet UX and security invariants', () => {
     expect(networkControllerSource).toContain('this.dirty.request(options, this.syncing, requestSync)');
     expect(subscriptionsSource).toContain('flushPendingSync');
     expect(subscriptionsSource).toContain('synchronization: { controller, request: requestSync }');
-    expect(subscriptionsSource).toMatch(/const activeRefresh = refreshPromiseRef\.current;[\s\S]*?await activeRefresh;/);
+    expect(subscriptionsSource).not.toContain('subscribeAddressStatus(');
+    expect(watchesSource).toContain('watch.generation !== generation');
+    expect(watchesSource).toContain('await watch.ready');
     expect(appSource).toContain('subscriptionSyncFlushRef.current();');
   });
 
@@ -609,7 +613,7 @@ describe('mobile wallet UX and security invariants', () => {
 
   it('shows manual history resynchronization in the history tab instead of a blocking overlay', () => {
     expect(appSource).toMatch(
-      /runExclusiveAction\('resynchronizeHistory',[\s\S]*?setWalletTab\('history'\);[\s\S]*?syncTransparentNetwork\(true, \{ force: true, rescanGap: true \}\)/,
+      /runExclusiveAction\('resynchronizeHistory',[\s\S]*?setWalletTab\('history'\);[\s\S]*?syncTransparentNetwork\(true, \{ force: true, rescanGap: true, recheckSubscriptions: true \}\)/,
     );
     const resyncStart = appSource.indexOf('const resynchronizeWalletHistory = async () =>');
     const resyncEnd = appSource.indexOf('const askResynchronizeWalletHistory = () =>', resyncStart);
@@ -618,7 +622,7 @@ describe('mobile wallet UX and security invariants', () => {
     const memoryReset = resyncSource.indexOf("}, activeWallet.walletId, 'replace');");
     const attemptedReset = resyncSource.indexOf('enrichAttemptedRef.current.clear();');
     const freshScan = resyncSource.indexOf(
-      'syncTransparentNetwork(true, { force: true, rescanGap: true })',
+      'syncTransparentNetwork(true, { force: true, rescanGap: true, recheckSubscriptions: true })',
     );
     expect(resyncStart).toBeGreaterThanOrEqual(0);
     expect(resyncEnd).toBeGreaterThan(resyncStart);

@@ -4,6 +4,7 @@ import {
   addressToElectrumScripthash,
   ElectrumInvalidResponseError,
   electrumScripthashFromScript,
+  NITO_MAINNET_GENESIS_HASH,
   NitoElectrumClient,
   scriptPubKeyForNitoAddress,
 } from './electrum';
@@ -11,6 +12,16 @@ import { createNitoWalletCryptoTestDouble } from '../test/nitoWalletCryptoTestDo
 import { scanTransparentWallet } from '../wallet/transparentScan';
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+
+function legacyResult(method: string, status: string | null = null) {
+  switch (method) {
+    case 'server.version': return ['Nito-ElectrumX', '1.4'];
+    case 'server.features': return { genesis_hash: NITO_MAINNET_GENESIS_HASH };
+    case 'blockchain.headers.subscribe': return { height: 123, hex: 'aa' };
+    case 'blockchain.scripthash.subscribe': return status;
+    default: return [];
+  }
+}
 
 describe('Nito Electrum helpers', () => {
   const address = 'nito1qcr8te4kr609gcawutmrza0j4xv80jy8z540c02';
@@ -107,6 +118,7 @@ describe('Nito Electrum helpers', () => {
       ElectrumInvalidResponseError,
     );
 
+    client.connected = true;
     vi.mocked(client.request).mockResolvedValueOnce('not-a-status-hash');
     await expect(client.subscribeAddressStatus(address, () => undefined)).rejects.toBeInstanceOf(
       ElectrumInvalidResponseError,
@@ -160,9 +172,7 @@ describe('Nito Electrum helpers', () => {
 
       send(raw: string) {
         const request = JSON.parse(raw) as { id: number; method: string };
-        const result = request.method === 'blockchain.headers.subscribe'
-          ? { height: 123 }
-          : ['Nito-ElectrumX', '1.4'];
+        const result = legacyResult(request.method);
         queueMicrotask(() => {
           this.onmessage?.({ data: JSON.stringify({ id: request.id, result }) });
         });
@@ -244,11 +254,7 @@ describe('Nito Electrum helpers', () => {
           RecoveringFakeWebSocket.readAttempts += 1;
         }
         const fails = request.method === 'failing.read' && RecoveringFakeWebSocket.failReads;
-        const result = request.method === 'blockchain.headers.subscribe'
-          ? { height: 123 }
-          : request.method === 'server.version'
-            ? ['Nito-ElectrumX', '1.4']
-            : [];
+        const result = legacyResult(request.method);
         queueMicrotask(() => {
           this.onmessage?.({
             data: JSON.stringify(
@@ -302,13 +308,11 @@ describe('Nito Electrum helpers', () => {
       send(raw: string) {
         const request = JSON.parse(raw) as { id: number; method: string };
         const primary = this.url.includes('primary.invalid');
-        const response = request.method === 'server.version'
-          ? { id: request.id, result: ['Nito-ElectrumX', '1.4'] }
-          : request.method === 'blockchain.headers.subscribe'
-            ? { id: request.id, result: { height: 123 } }
-            : primary
-              ? { id: request.id, error: { code: -32000, message: 'primary read failed' } }
-              : { id: request.id, result: ['secondary-result'] };
+        const response = request.method !== 'wallet.read'
+          ? { id: request.id, result: legacyResult(request.method) }
+          : primary
+            ? { id: request.id, error: { code: -32000, message: 'primary read failed' } }
+            : { id: request.id, result: ['secondary-result'] };
         queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(response) }));
       }
 
@@ -353,13 +357,7 @@ describe('Nito Electrum helpers', () => {
 
       send(raw: string) {
         const request = JSON.parse(raw) as { id: number; method: string };
-        const result = request.method === 'server.version'
-          ? ['Nito-ElectrumX', '1.4']
-          : request.method === 'blockchain.headers.subscribe'
-            ? { height: 123, hex: 'aa' }
-            : request.method === 'blockchain.scripthash.subscribe'
-              ? this.generation.toString(16).padStart(64, '0')
-              : [];
+        const result = legacyResult(request.method, this.generation.toString(16).padStart(64, '0'));
         queueMicrotask(() => this.onmessage?.({
           data: JSON.stringify({ id: request.id, result }),
         }));
@@ -412,9 +410,7 @@ describe('Nito Electrum helpers', () => {
           queueMicrotask(() => this.onclose?.());
           return;
         }
-        const result = request.method === 'blockchain.headers.subscribe'
-          ? { height: 123 }
-          : ['Nito-ElectrumX', '1.4'];
+        const result = legacyResult(request.method);
         queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ id: request.id, result }) }));
       }
 
@@ -456,11 +452,7 @@ describe('Nito Electrum helpers', () => {
           DelayedFakeWebSocket.peakInFlight,
           DelayedFakeWebSocket.inFlight,
         );
-        const result = request.method === 'blockchain.headers.subscribe'
-          ? { height: 123 }
-          : request.method === 'server.version'
-            ? ['Nito-ElectrumX', '1.4']
-            : [];
+        const result = legacyResult(request.method);
         setTimeout(() => {
           DelayedFakeWebSocket.inFlight -= 1;
           this.onmessage?.({ data: JSON.stringify({ id: request.id, result }) });
@@ -532,11 +524,7 @@ describe('Nito Electrum helpers', () => {
           RefusingOverloadWebSocket.overloaded = true;
         }
         const refused = RefusingOverloadWebSocket.overloaded;
-        const result = request.method === 'server.version'
-          ? ['Nito-ElectrumX', '1.4']
-          : request.method === 'blockchain.headers.subscribe'
-            ? { height: 123 }
-            : [];
+        const result = legacyResult(request.method);
 
         setTimeout(() => {
           RefusingOverloadWebSocket.inFlight -= 1;
@@ -562,6 +550,9 @@ describe('Nito Electrum helpers', () => {
       maxConcurrentRequests: 40,
     });
 
+    const legacyConnection = legacyEquivalentClient.connect();
+    await vi.runAllTimersAsync();
+    await legacyConnection;
     const legacyScan = scanTransparentWallet({
       mnemonic: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about',
       electrum: legacyEquivalentClient,
@@ -569,18 +560,22 @@ describe('Nito Electrum helpers', () => {
       crypto: createNitoWalletCryptoTestDouble(),
       maxConcurrentNetworkRequests: 40,
     });
-    const legacyFailure = expect(legacyScan).rejects.toThrow('rate limited');
-    await vi.runAllTimersAsync();
-    await legacyFailure;
+    // The first six watches can succeed before the server starts rejecting
+    // requests. Dispose them at failure instead of retrying an offline fixture.
+    const legacyFailure = expect(
+      legacyScan.finally(() => legacyEquivalentClient.disconnect()),
+    ).rejects.toThrow('rate limited');
+    await Promise.all([legacyFailure, vi.runAllTimersAsync()]);
     expect(RefusingOverloadWebSocket.overloaded).toBe(true);
     expect(RefusingOverloadWebSocket.peakInFlight).toBeGreaterThan(6);
-    legacyEquivalentClient.disconnect();
-
     RefusingOverloadWebSocket.reset();
     const limitedClient = new NitoElectrumClient(servers, {
       timeoutMs: 1_000,
       maxConcurrentRequests: 6,
     });
+    const limitedConnection = limitedClient.connect();
+    await vi.runAllTimersAsync();
+    await limitedConnection;
     const limitedScan = scanTransparentWallet({
       mnemonic: 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about',
       electrum: limitedClient,
@@ -622,11 +617,7 @@ describe('Nito Electrum helpers', () => {
           ThrottledFakeWebSocket.inFlight,
         );
         const delayMs = ThrottledFakeWebSocket.inFlight > 10 ? 20 : 1;
-        const result = request.method === 'server.version'
-          ? ['Nito-ElectrumX', '1.4']
-          : request.method === 'blockchain.headers.subscribe'
-            ? { height: 123 }
-            : [];
+        const result = legacyResult(request.method);
         setTimeout(() => {
           ThrottledFakeWebSocket.inFlight -= 1;
           this.onmessage?.({ data: JSON.stringify({ id: request.id, result }) });
@@ -665,9 +656,9 @@ describe('Nito Electrum helpers', () => {
     })}`);
 
     expect(snapshot.addresses).toHaveLength(160);
-    expect(ThrottledFakeWebSocket.requestCount).toBe(162);
-    expect(metrics.totalRequests).toBe(162);
-    expect(metrics.successfulRequests).toBe(162);
+    expect(ThrottledFakeWebSocket.requestCount).toBe(163);
+    expect(metrics.totalRequests).toBe(163);
+    expect(metrics.successfulRequests).toBe(163);
     expect(metrics.failedRequests).toBe(0);
     expect({
       peakInFlight: metrics.peakInFlight,

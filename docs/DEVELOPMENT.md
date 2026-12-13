@@ -38,6 +38,9 @@ With the locked Ruby toolchain installed (`bundle install`), run
 `npm run audit:ruby-build`. See the [quality policy](QUALITY.md) for the
 build warning and dependency gates.
 
+See [Transparent synchronization](TRANSPARENT-SYNC.md) for the subscription
+protocol, recovery rules and opt-in Mainnet benchmark.
+
 ## Versioning and distribution
 
 `npm version <major.minor.patch> --no-git-tag-version` synchronizes application

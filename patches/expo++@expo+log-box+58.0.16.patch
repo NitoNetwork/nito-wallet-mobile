@@ -3,7 +3,7 @@ index ee72791..6b3caff 100644
 --- a/node_modules/expo/node_modules/@expo/log-box/android/build.gradle
 +++ b/node_modules/expo/node_modules/@expo/log-box/android/build.gradle
 @@ -9,16 +9,16 @@ group = 'host.exp.exponent'
- version = '58.0.15'
+ version = '58.0.16'
  
  expoModule {
 -  canBePublished false
@@ -17,9 +17,9 @@ index ee72791..6b3caff 100644
 +  namespace = "expo.modules.logbox"
    defaultConfig {
 -    versionCode 1
--    versionName "58.0.15"
+-    versionName "58.0.16"
 +    versionCode = 1
-+    versionName = "58.0.15"
++    versionName = "58.0.16"
      buildConfigField "boolean", "EXPO_UNSTABLE_LOG_BOX", isEnabled ? "true" : "false"
    }
  

@@ -6,23 +6,13 @@ import {
   type WalletSyncOptions,
 } from '../services/walletNetworkController';
 import type { TransparentWalletSnapshot } from '../wallet/transparentScan';
-import { hasPendingWork } from '../wallet/pendingRefresh';
 import type { NetworkState } from '../ui/types';
-import {
-  syncRequestAfterInitialSubscriptions,
-  syncRequestForAddressStatus,
-  syncRequestForBlockStatus,
-  WalletSubscriptionRunGuard,
-} from '../services/walletSubscriptionPolicy';
+import { bindWalletSubscriptions } from '../services/walletSubscriptionPolicy';
+import { clearTransparentSubscriptions } from '../services/transparentSubscriptions';
 
-/**
- * Keeps the ElectrumX subscriptions in sync with the scanned addresses: one
- * status subscription per address plus the block-height feed, both re-armed
- * whenever the snapshot changes and torn down when the wallet closes.
- */
 export const useWalletSubscriptions = ({
   enabled,
-  wallet: { walletId, snapshot },
+  wallet: { walletId, snapshot, serverUrl },
   electrum: { clientRef, networkRef },
   synchronization: { controller, request: requestSync },
   onHeightAdvance,
@@ -32,6 +22,7 @@ export const useWalletSubscriptions = ({
   wallet: {
     walletId: string | undefined;
     snapshot: TransparentWalletSnapshot | null;
+    serverUrl: string;
   };
   electrum: {
     clientRef: MutableRefObject<NitoElectrumClient | null>;
@@ -44,194 +35,42 @@ export const useWalletSubscriptions = ({
   onHeightAdvance: (height: number) => void;
   onConnectionError: (error: unknown) => void;
 }) => {
-  const statusRef = useRef<Map<string, string | null>>(new Map());
-  const unsubscribeRef = useRef<Map<string, () => void>>(new Map());
-  const blockHeightUnsubscribeRef = useRef<(() => void) | null>(null);
-  const connectionStateUnsubscribeRef = useRef<(() => void) | null>(null);
-  const refreshPromiseRef = useRef<Promise<void> | null>(null);
-  const subscriptionRunGuardRef = useRef(new WalletSubscriptionRunGuard());
-
-  const requestOrQueueSync = useCallback((options: WalletSyncOptions) => {
-    controller.requestOrQueueSync(options, requestSync);
-  }, [controller, requestSync]);
+  const detachRef = useRef<(() => void) | null>(null);
 
   const flushPendingSync = useCallback(() => {
     controller.finishSync(requestSync);
   }, [controller, requestSync]);
 
   const clearSubscriptions = useCallback(() => {
-    subscriptionRunGuardRef.current.invalidate();
-    blockHeightUnsubscribeRef.current?.();
-    blockHeightUnsubscribeRef.current = null;
-    connectionStateUnsubscribeRef.current?.();
-    connectionStateUnsubscribeRef.current = null;
-    unsubscribeRef.current.forEach((unsubscribe) => unsubscribe());
-    unsubscribeRef.current.clear();
-    statusRef.current.clear();
+    detachRef.current?.();
+    detachRef.current = null;
+    if (clientRef.current) clearTransparentSubscriptions(clientRef.current);
     controller.clearPendingSync();
-  }, [controller]);
+  }, [clientRef, controller]);
 
   useEffect(() => {
-    blockHeightUnsubscribeRef.current?.();
-    blockHeightUnsubscribeRef.current = null;
-
     const client = clientRef.current;
-    if (!enabled || !snapshot || !client) {
-      return undefined;
-    }
-
-    connectionStateUnsubscribeRef.current?.();
-    connectionStateUnsubscribeRef.current = client.subscribeConnectionState((connection) => {
-      if (!connection.connected) {
-        onConnectionError(connection.error ?? new Error('ElectrumX connection closed.'));
-        return;
-      }
-      if (connection.reconnected) {
-        requestOrQueueSync({ force: true, silent: true });
-      }
+    const session = walletId && controller.sessions.capture(walletId);
+    if (!enabled || !client || !session) return;
+    const detach = bindWalletSubscriptions({
+      client,
+      snapshot,
+      getNetwork: () => networkRef.current,
+      isCurrent: () => clientRef.current === client && controller.isCurrent(session),
+      isSynchronizing: () => controller.syncInFlight,
+      request: (options) => controller.requestOrQueueSync(options, requestSync),
+      onHeightAdvance,
+      onConnectionError,
     });
-
-    blockHeightUnsubscribeRef.current = client.subscribeBlockHeight((height) => {
-      const current = networkRef.current;
-      const currentSnapshot = current.snapshot;
-      if (!currentSnapshot) return;
-
-      const syncRequest = syncRequestForBlockStatus({
-        announcedHeight: height,
-        currentHeight: current.height,
-        hasPendingWork: hasPendingWork(currentSnapshot),
-      });
-      if (!syncRequest) {
-        onHeightAdvance(height);
-        return;
-      }
-
-      requestOrQueueSync(syncRequest);
-    });
-
+    detachRef.current = detach;
     return () => {
-      blockHeightUnsubscribeRef.current?.();
-      blockHeightUnsubscribeRef.current = null;
-      connectionStateUnsubscribeRef.current?.();
-      connectionStateUnsubscribeRef.current = null;
+      detach();
+      if (detachRef.current === detach) detachRef.current = null;
     };
   }, [
-    clientRef,
-    enabled,
-    networkRef,
-    onConnectionError,
-    onHeightAdvance,
-    requestOrQueueSync,
-    snapshot,
+    clientRef, controller, enabled, networkRef, onConnectionError, onHeightAdvance,
+    requestSync, serverUrl, snapshot, walletId,
   ]);
-
-  useEffect(() => () => {
-    clearSubscriptions();
-  }, [clearSubscriptions, walletId]);
-
-  useEffect(() => {
-    if (!enabled || !snapshot) {
-      return undefined;
-    }
-
-    let cancelled = false;
-    const runGuard = subscriptionRunGuardRef.current;
-    const runGeneration = runGuard.capture();
-    const runIsCurrent = () => (
-      !cancelled
-      && runGuard.isCurrent(runGeneration)
-    );
-    const reportConnectionErrorIfCurrent = (error: unknown) => {
-      if (runIsCurrent()) {
-        onConnectionError(error);
-      }
-    };
-    const activeAddresses = new Set(snapshot.addresses.map(({ address }) => address));
-    for (const [address, unsubscribe] of unsubscribeRef.current) {
-      if (!activeAddresses.has(address)) {
-        unsubscribe();
-        unsubscribeRef.current.delete(address);
-        statusRef.current.delete(address);
-      }
-    }
-
-    const subscribeKnownAddresses = async () => {
-      const client = clientRef.current;
-
-      if (!client) {
-        return;
-      }
-
-      while (refreshPromiseRef.current) {
-        const activeRefresh = refreshPromiseRef.current;
-        await activeRefresh;
-        if (!runIsCurrent()) return;
-      }
-
-      const refresh = (async () => {
-        let needsAuthoritativeRefresh = false;
-        for (const scannedAddress of snapshot.addresses) {
-          const address = scannedAddress.address;
-
-          if (!runIsCurrent() || unsubscribeRef.current.has(address)) {
-            continue;
-          }
-
-          try {
-            const subscription = await client.subscribeAddressStatus(address, (nextStatus, changedAddress) => {
-              const previousStatus = statusRef.current.get(changedAddress);
-              statusRef.current.set(changedAddress, nextStatus);
-
-              if (previousStatus !== undefined && previousStatus !== nextStatus) {
-                const knownAddress = networkRef.current.snapshot?.addresses.find(
-                  ({ address: candidate }) => candidate === changedAddress,
-                );
-                requestOrQueueSync(syncRequestForAddressStatus(Boolean(knownAddress?.used)));
-              }
-            });
-
-            if (!runIsCurrent()) {
-              subscription.unsubscribe();
-              return;
-            }
-
-            statusRef.current.set(address, subscription.status);
-            unsubscribeRef.current.set(address, subscription.unsubscribe);
-            needsAuthoritativeRefresh ||= scannedAddress.used;
-            if (!scannedAddress.used && subscription.status !== null) {
-              requestOrQueueSync({ force: true, silent: true, rescanGap: true });
-            }
-          } catch (error) {
-            statusRef.current.delete(address);
-            reportConnectionErrorIfCurrent(error);
-            return;
-          }
-        }
-        const initialSyncRequest = syncRequestAfterInitialSubscriptions(needsAuthoritativeRefresh);
-        if (runIsCurrent() && initialSyncRequest) {
-          // The initial status is not an event. Refresh all known used addresses
-          // so same-height mempool changes that happened while the app was closed
-          // cannot be mistaken for a fresh cache.
-          requestOrQueueSync(initialSyncRequest);
-        }
-      })();
-      refreshPromiseRef.current = refresh;
-      try {
-        await refresh;
-      } finally {
-        if (refreshPromiseRef.current === refresh) {
-          refreshPromiseRef.current = null;
-        }
-      }
-    };
-
-    void subscribeKnownAddresses().catch(reportConnectionErrorIfCurrent);
-
-    return () => {
-      cancelled = true;
-      runGuard.invalidate();
-    };
-  }, [clientRef, enabled, networkRef, onConnectionError, requestOrQueueSync, snapshot]);
 
   return { clearSubscriptions, flushPendingSync };
 };

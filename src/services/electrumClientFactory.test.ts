@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { NITO_MAINNET_GENESIS_HASH } from '../network/electrum';
 
 import {
   createElectrumClient,
@@ -97,8 +98,9 @@ describe('Electrum client factory', () => {
     expect(request.mock.calls).toEqual([['blockchain.relayfee', []], ['blockchain.estimatefee', [6]]]);
   });
 
-  it('performs server.version before persisting and invalidates before activation', async () => {
+  it('checks mainnet before saving and uses individual subscriptions on a legacy custom server', async () => {
     const methods: string[] = [];
+    let genesis = '0'.repeat(64);
     class HandshakeWebSocket {
       onopen: (() => void) | null = null;
       onerror: (() => void) | null = null;
@@ -114,6 +116,8 @@ describe('Electrum client factory', () => {
         methods.push(request.method);
         const result = request.method === 'server.version'
           ? ['Nito-ElectrumX', '1.4']
+          : request.method === 'server.features' ? { genesis_hash: genesis }
+          : request.method === 'blockchain.scripthash.subscribe' ? null
           : { height: 952_543 };
         queueMicrotask(() => {
           this.onmessage?.({ data: JSON.stringify({ id: request.id, result }) });
@@ -126,6 +130,11 @@ describe('Electrum client factory', () => {
     }
     vi.stubGlobal('WebSocket', HandshakeWebSocket);
     let modeDuringInvalidation = '';
+    await expect(saveCustomElectrumServerPreference('wss://private.example.org:50005', vi.fn()))
+      .rejects.toThrow();
+    expect(methods).toEqual(['server.version', 'server.features']);
+    expect(secureStore.setItemAsync).not.toHaveBeenCalled();
+    genesis = NITO_MAINNET_GENESIS_HASH;
 
     const preference = await saveCustomElectrumServerPreference(
       'wss://private.example.org:50005',
@@ -147,6 +156,14 @@ describe('Electrum client factory', () => {
     expect(createElectrumClient().currentServerUrl).toBe(
       'wss://private.example.org:50005',
     );
+    const client = createElectrumClient();
+    const watch = await client.subscribeAddressStatus('nito1qcr8te4kr609gcawutmrza0j4xv80jy8z540c02', vi.fn());
+    expect(watch.status).toBeNull();
+    expect(methods.slice(-4)).toEqual([
+      'server.version', 'server.features', 'blockchain.headers.subscribe', 'blockchain.scripthash.subscribe',
+    ]);
+    watch.unsubscribe();
+    client.disconnect();
   });
 
   it('never saves or activates a server with an invalid server.version response', async () => {

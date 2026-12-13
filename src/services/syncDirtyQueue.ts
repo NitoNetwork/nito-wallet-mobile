@@ -9,16 +9,20 @@ export type DirtySyncOptions = {
 type RequestSync = (options: DirtySyncOptions) => void;
 type RequestWork = () => void;
 
+const isTargeted = (options: DirtySyncOptions) =>
+  !options.rescanGap && Boolean(options.pendingOnly || options.onlyAddresses?.length);
+
 const mergeOptions = (
   current: DirtySyncOptions,
   incoming: DirtySyncOptions,
 ): DirtySyncOptions => ({
   force: Boolean(current.force || incoming.force),
   silent: Boolean(current.silent && incoming.silent),
-  pendingOnly: Boolean(current.pendingOnly && incoming.pendingOnly),
+  pendingOnly: isTargeted(current) && isTargeted(incoming)
+    && Boolean(current.pendingOnly || incoming.pendingOnly),
   rescanGap: Boolean(current.rescanGap || incoming.rescanGap),
-  onlyAddresses: current.onlyAddresses && incoming.onlyAddresses
-    ? [...new Set([...current.onlyAddresses, ...incoming.onlyAddresses])]
+  onlyAddresses: isTargeted(current) && isTargeted(incoming)
+    ? [...new Set([...(current.onlyAddresses ?? []), ...(incoming.onlyAddresses ?? [])])]
     : undefined,
 });
 
@@ -35,8 +39,12 @@ export class DirtySyncQueue {
       return 'requested';
     }
 
-    this.pending = this.pending ? mergeOptions(this.pending, options) : { ...options };
+    this.defer(options);
     return 'deferred';
+  }
+
+  defer(options: DirtySyncOptions): void {
+    this.pending = this.pending ? mergeOptions(this.pending, options) : { ...options };
   }
 
   flush(syncInFlight: boolean, requestSync: RequestSync): boolean {

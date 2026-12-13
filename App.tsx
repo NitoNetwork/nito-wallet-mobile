@@ -1042,7 +1042,10 @@ function WalletApp({ theme, onSelectTheme }: {
       const client = electrumClientRef.current || createElectrumClient();
       electrumClientRef.current = client;
       const issuedAddresses = await loadHdAddressRequirements(nextWallet.walletId);
-      const prefetched = await prefetchWalletSnapshot(nextWallet, client, issuedAddresses);
+      const isCurrent = () => walletNetworkController.isCurrentPrefetch(generation)
+        && electrumClientRef.current === client;
+      if (!isCurrent()) return;
+      const prefetched = await prefetchWalletSnapshot(nextWallet, client, issuedAddresses, isCurrent);
       if (!walletNetworkController.isCurrentPrefetch(generation)) {
         return;
       }
@@ -1540,6 +1543,7 @@ function WalletApp({ theme, onSelectTheme }: {
     wallet: {
       walletId: wallet?.walletId,
       snapshot: network.snapshot,
+      serverUrl: network.serverUrl,
     },
     electrum: {
       clientRef: electrumClientRef,
@@ -3627,7 +3631,6 @@ function WalletApp({ theme, onSelectTheme }: {
 
       try {
         setWalletTab('history');
-        clearAddressSubscriptions();
         await clearWalletHistoryCache(activeWallet.walletId);
         if (!walletNetworkController.isCurrent(session)) return;
         historyEnrichmentRetryScheduler.cancel();
@@ -3644,7 +3647,7 @@ function WalletApp({ theme, onSelectTheme }: {
         enrichAttemptedRef.current.clear();
         enrichFailedRef.current.clear();
         setHistoryPage(0);
-        await syncTransparentNetwork(true, { force: true, rescanGap: true });
+        await syncTransparentNetwork(true, { force: true, rescanGap: true, recheckSubscriptions: true });
         if (!walletNetworkController.isCurrent(session)) return;
         if (networkRef.current.status !== 'connected') return;
         await enrichWalletHistory();
@@ -3711,7 +3714,7 @@ function WalletApp({ theme, onSelectTheme }: {
       reportNonFinancialFailure('balance refresh cooldown write', caught);
     });
     if (!walletNetworkController.isCurrent(session)) return;
-    await syncTransparentNetwork(false, { force: true, silent: true });
+    await syncTransparentNetwork(false, { force: true, silent: true, recheckSubscriptions: true });
   };
 
   const openQrScanner = async (recipientId: number) => {

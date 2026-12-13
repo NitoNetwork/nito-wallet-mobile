@@ -52,9 +52,9 @@ index 4cc369a..9b6f48b 100644
    defaultConfig {
      consumerProguardFiles 'proguard-rules.pro'
 -    versionCode 1
--    versionName "58.2.1"
+-    versionName "58.2.2"
 +    versionCode = 1
-+    versionName = "58.2.1"
++    versionName = "58.2.2"
      buildConfigField "String", "EXPO_MODULES_CORE_VERSION", "\"${versionName}\""
      buildConfigField "boolean", "IS_NEW_ARCHITECTURE_ENABLED", "true"
  

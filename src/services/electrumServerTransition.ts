@@ -20,6 +20,8 @@ export const invalidateElectrumRuntimeForServerChange = ({
   clearDeferredNetworkWork: () => void;
 }): void => {
   controller.cancel();
+  // Detach the old client's watches while the application still owns its ref.
+  clearDeferredNetworkWork();
   try {
     client?.disconnect(new Error('Electrum server changed.'));
   } catch (caught) {
@@ -28,7 +30,6 @@ export const invalidateElectrumRuntimeForServerChange = ({
   clearClient();
   clearPreparedTransaction();
   clearPreparedConsolidation();
-  clearDeferredNetworkWork();
   if (walletId) {
     controller.beginWalletSession(walletId);
   }

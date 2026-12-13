@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 
 import expoClipboardPatchSource from '../patches/expo-clipboard+58.0.4.patch?raw';
-import expoModulesCorePatchSource from '../patches/expo-modules-core+58.2.1.patch?raw';
+import expoModulesCorePatchSource from '../patches/expo-modules-core+58.2.2.patch?raw';
 import expoModulesJsiPatchSource from '../patches/expo-modules-jsi+58.0.24.patch?raw';
 import iosWarningGateSource from '../scripts/assert-ios-owned-warning-free.mjs?raw';
 

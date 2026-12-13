@@ -15,7 +15,6 @@ import { WalletStorageError } from './walletStorageError';
 import { observePublishedTransactions } from './transactionObservation';
 
 const transparentScanMocks = vi.hoisted(() => ({
-  refreshKnownUsedAddresses: vi.fn(),
   scanTransparentWallet: vi.fn(),
 }));
 const walletIdentityMocks = vi.hoisted(() => ({
@@ -32,7 +31,6 @@ vi.mock('../wallet/transparentScan', async (importOriginal) => {
   const original = await importOriginal<typeof import('../wallet/transparentScan')>();
   return {
     ...original,
-    refreshKnownUsedAddresses: transparentScanMocks.refreshKnownUsedAddresses,
     scanTransparentWallet: transparentScanMocks.scanTransparentWallet,
   };
 });
@@ -90,6 +88,7 @@ const client = {
   connected: true,
   blockHeight: 100,
   currentServerUrl: 'wss://electrum.nito.network:50004',
+  confirmWalletSync: vi.fn(),
   connect: vi.fn(async () => undefined),
 } as unknown as NitoElectrumClient;
 
@@ -132,6 +131,7 @@ describe('WalletNetworkController', () => {
     const controller = new WalletNetworkController();
     controller.beginWalletSession(wallet.walletId);
     let current: NetworkState = { ...network, status: 'connected' };
+    transparentScanMocks.scanTransparentWallet.mockResolvedValue(snapshot);
     const connect = vi.fn(async () => undefined);
     const offline = new Error('offline');
     if (scenario === 'offline') connect.mockRejectedValue(offline);
@@ -260,6 +260,7 @@ describe('WalletNetworkController', () => {
   it('publishes a complete fresh-cache snapshot for the current session', async () => {
     const controller = new WalletNetworkController();
     controller.beginWalletSession(wallet.walletId);
+    controller.recordCoverage(client, snapshot);
     const publishNetwork = vi.fn();
     const settlement: string[] = [];
     const finishSync = vi.fn(() => {
@@ -270,7 +271,7 @@ describe('WalletNetworkController', () => {
     await synchronizeWalletNetwork({
       controller,
       getWallet: () => wallet,
-      getNetwork: () => network,
+      getNetwork: () => ({ ...network, status: 'connected' }),
       getClient: () => client,
       setClient: vi.fn(),
       actionPending: () => false,
@@ -358,6 +359,7 @@ describe('WalletNetworkController', () => {
   });
 
   it('never exposes a raw SQLite driver error during synchronization', async () => {
+    transparentScanMocks.scanTransparentWallet.mockResolvedValueOnce(snapshot);
     const controller = new WalletNetworkController();
     controller.beginWalletSession(wallet.walletId);
     const setError = vi.fn();
@@ -422,7 +424,7 @@ describe('WalletNetworkController', () => {
     const scanReleased = new Promise<void>((resolve) => {
       releaseScan = resolve;
     });
-    transparentScanMocks.refreshKnownUsedAddresses.mockImplementationOnce(async () => {
+    transparentScanMocks.scanTransparentWallet.mockImplementationOnce(async () => {
       markScanStarted();
       await scanReleased;
       return scanSnapshot;
@@ -471,7 +473,7 @@ describe('WalletNetworkController', () => {
         blockTime: 1_753_000_000,
       }),
     ]);
-    expect(transparentScanMocks.refreshKnownUsedAddresses).toHaveBeenCalledWith(
+    expect(transparentScanMocks.scanTransparentWallet).toHaveBeenCalledWith(
       expect.objectContaining({ includeHistory: true }),
     );
   });
